@@ -528,8 +528,8 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=$ROOT/zapretctl restart
-ExecStop=$ROOT/zapretctl stop --keep-mode
+ExecStart="$ROOT/zapretctl" restart
+ExecStop="$ROOT/zapretctl" stop --keep-mode
 
 [Install]
 WantedBy=multi-user.target
