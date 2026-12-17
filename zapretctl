@@ -142,7 +142,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory="$ZAPRET_DIR"
+WorkingDirectory=$ZAPRET_DIR
 User=root
 ExecStart=/usr/bin/env bash "$ZAPRET_DIR/service.sh" daemon
 ExecStop=/usr/bin/env bash "$ZAPRET_DIR/service.sh" kill
