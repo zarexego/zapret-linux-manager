@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Лицензионная чистота: `engine/service.sh` переписан с нуля под MIT и больше
+  не использует стороннюю Linux-обёртку; удалены `engine/src/` и
+  нелицензированные `engine/custom-strategies/`.
+- Новый `engine/service.sh` самодостаточен: `daemon`, `kill`, `run -s/-i/-fb`,
+  nftables-правила, парсинг `.bat`, синхронизация `user-lists`, безопасное
+  чтение `conf.env`.
+- Поддерживается только nftables; для пользовательских стратегий можно
+  создавать собственные `.bat` в `engine/custom-strategies/` (в репозиторий не
+  входят).
+
 ## v0.1.0 — 2026-12-17
 
 Первый публичный релиз.

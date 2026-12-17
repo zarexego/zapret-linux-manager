@@ -70,7 +70,7 @@ sudo ./zapretctl menu
 ## Возможности
 
 - **Чем отличается от upstream**
-  - Надстройка, а не форк: `nfqws` и стратегии вендорены в `engine/`, наш код — `zapretctl` и `tune.sh`
+  - Надстройка, а не форк: `nfqws` и стратегии вендорены в `engine/` (MIT), наш код — `zapretctl`, `tune.sh` и `engine/service.sh`
   - Linux-нативная интеграция: systemd-юниты, автозапуск, NM-dispatcher, systemd-resolved
   - Режимы: `zapret`, `warp-proxy` (SOCKS5 + zapret), `warp` (полный туннель с откатом), `off`
   - Каталог сервисов и tune-матрица с профилями и пробами TCP/QUIC
@@ -155,7 +155,7 @@ sudo ./zapretctl tune run --profile all
 sudo ./zapretctl tune run --profile blocked
 sudo ./zapretctl tune run --profile discord --apply
 ./zapretctl tune run --limit 8 --wait 3 --parallel 8
-./zapretctl tune run --strategies general_alt10.bat,general_nix1.bat
+./zapretctl tune run --strategies general_alt10.bat,general_alt12.bat
 ```
 
 Профили: `default`, `youtube`, `discord`, `social`, `media`, `ai`, `misc`, `blocked`, `all`.
@@ -286,9 +286,7 @@ journalctl -u zapret-engine.service -n 50 --no-pager
 
 Наш код — **MIT** ([LICENSE](LICENSE)). Сторонние компоненты и их лицензии — [THIRD_PARTY.md](THIRD_PARTY.md).
 
-Спасибо [bol-van](https://github.com/bol-van/zapret) (zapret), [Flowseal](https://github.com/Flowseal/zapret-discord-youtube) (стратегии) и [Sergeydigl3](https://github.com/Sergeydigl3/zapret-discord-youtube-linux) (Linux-обёртка).
-
-> ⚠️ Перед публичным распространением ознакомьтесь с разделом про лицензию обёртки в [THIRD_PARTY.md](THIRD_PARTY.md).
+Спасибо [bol-van](https://github.com/bol-van/zapret) (zapret) и [Flowseal](https://github.com/Flowseal/zapret-discord-youtube) (стратегии). Идею Linux-обёртки вдохновил [Sergeydigl3](https://github.com/Sergeydigl3/zapret-discord-youtube-linux); код обвязки в этом репозитории переписан с нуля и распространяется под MIT.
 
 ---
 

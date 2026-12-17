@@ -1,8 +1,15 @@
 # Third-party components
 
-This project orchestrates existing DPI-bypass tooling. The files under `engine/`
-are vendored third-party components; they are not covered by this project's
-MIT `LICENSE` unless stated otherwise.
+This project orchestrates existing DPI-bypass tooling. Our own code is
+distributed under the MIT `LICENSE`. The vendored third-party components under
+`engine/` retain their own MIT license.
+
+## Our code (MIT)
+
+- `zapretctl`, `tune.sh`, `install.sh`, `uninstall.sh`
+- `engine/service.sh` — self-contained nfqws/nftables launcher written for this
+  project (no code from other Linux wrappers is vendored)
+- `engine/user-lists/` — user-maintained domain and ipset lists
 
 ## zapret (`engine/zapret-latest/`, `engine/nfqws`)
 
@@ -18,14 +25,11 @@ MIT `LICENSE` unless stated otherwise.
 - Source: https://github.com/Flowseal/zapret-discord-youtube
 - License: MIT (covered by `engine/zapret-latest/LICENSE.txt`)
 
-## Linux wrapper (`engine/service.sh`, `engine/src/`, `engine/user-lists/`)
+## Custom strategies
 
-- Source: https://github.com/Sergeydigl3/zapret-discord-youtube-linux
-- Pinned commit: `69db771` (vendored copy under `engine/`)
-- License: **not explicitly stated** in the upstream repository at vendoring
-  time. Before redistributing publicly, either obtain permission from the
-  upstream author, replace this wrapper with our own, or distribute the
-  wrapper as a separate download step.
+`engine/custom-strategies/` is not shipped in this repository. Users may add
+their own `.bat` strategies there; those files are not covered by this
+project's MIT license and remain the responsibility of their authors.
 
 ## Cloudflare WARP (optional)
 

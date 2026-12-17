@@ -141,7 +141,7 @@ print_probe_table(){
 list_strategies(){
   local d="$ZAPRET_DIR/zapret-latest"
   [[ -d "$d" ]] || die "нет каталога стратегий: $d"
-  local prio=(general_alt11.bat general_alt10.bat general_alt12.bat general_nix1.bat
+  local prio=(general_alt11.bat general_alt10.bat general_alt12.bat
               general_alt4.bat general_alt8.bat general_simple_fake.bat
               general_fake_tls_auto.bat general.bat)
   local seen=" " s

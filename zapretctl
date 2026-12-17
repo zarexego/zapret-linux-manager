@@ -379,8 +379,8 @@ cmd_strategy() {
     auto)
       need_root strategy auto
       local candidates=(
-        general_alt11.bat general_alt10.bat general_alt12.bat general_nix1.bat
-        general_alt4.bat general_alt8.bat general_fake_tls_auto.bat
+        general_alt11.bat general_alt10.bat general_alt12.bat general_alt4.bat
+        general_alt8.bat general_fake_tls_auto.bat
         general_simple_fake.bat general.bat
       )
       local s
