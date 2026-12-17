@@ -1,0 +1,32 @@
+# Каталог сервисов для подбора стратегий.
+# Формат: id|name|url|proto|ok_codes|min_bytes|keyword|weight|groups
+#   proto     : tcp | quic
+#   ok_codes  : "any" (любой HTTP-ответ через DPI) или коды через запятую (200,204)
+#   min_bytes : минимальный размер тела (0 = не проверять)
+#   keyword   : подстрока в теле (пусто = не проверять)
+#   weight    : вклад в оценку стратегии
+#   groups    : через запятую (youtube,discord,social,media,ai,misc,speed,default)
+#
+# Расширяйте список под свои сервисы — строки с # игнорируются.
+#
+yt_main|YouTube main|https://www.youtube.com/|tcp|200|20000|youtube|10|youtube,default
+yt_cdn|YouTube CDN (googlevideo)|https://redirector.googlevideo.com/|tcp|any|0||8|youtube,default
+yt_img|YouTube thumbnails|https://i.ytimg.com/generate_204|tcp|204|0||5|youtube
+yt_quic|YouTube QUIC|https://www.youtube.com/|quic|any|1000||6|youtube
+discord_web|Discord web|https://discord.com/|tcp|200|10000|discord|10|discord,default
+discord_api|Discord API|https://discord.com/api/v10/gateway|tcp|200|20||8|discord,default
+discord_cdn|Discord CDN|https://cdn.discordapp.com/|tcp|any|0||5|discord
+discord_invite|Discord invite|https://discord.gg/|tcp|any|0||4|discord
+instagram|Instagram|https://www.instagram.com/|tcp|200|5000|instagram|7|social,default,blocked
+facebook|Facebook|https://www.facebook.com/|tcp|200|5000||6|social,blocked
+x|X (Twitter)|https://x.com/|tcp|any|0||6|social,default
+telegram_web|Telegram Web|https://web.telegram.org/|tcp|200|1000||5|social,default,blocked
+linkedin|LinkedIn|https://www.linkedin.com/|tcp|200|1000||4|social,blocked
+spotify|Spotify|https://open.spotify.com/|tcp|200|1000||5|media
+soundcloud|SoundCloud|https://soundcloud.com/|tcp|200|1000||4|media,blocked
+twitch|Twitch|https://www.twitch.tv/|tcp|200|1000||5|media
+openai|ChatGPT|https://chatgpt.com/|tcp|any|0||6|ai,default
+openai_api|OpenAI API|https://api.openai.com/v1/models|tcp|any|0||5|ai
+proton|Proton|https://proton.me/|tcp|200|1000||4|misc,blocked
+rutracker|RuTracker|https://rutracker.org/forum/index.php|tcp|any|0||3|misc,blocked
+speed_down|Cloudflare speed 2MB|https://speed.cloudflare.com/__down?bytes=2000000|tcp|200|200000||2|speed

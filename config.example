@@ -1,0 +1,16 @@
+# zapret-linux-manager — пример конфига (скопируйте в config)
+# Пути можно задавать относительно ${ROOT}.
+MODE=zapret
+ZAPRET_DIR=${ROOT}/engine
+ZAPRET_SERVICE=zapret-engine.service
+ZAPRET_STRATEGY=general_alt11.bat
+ZAPRET_INTERFACE=any
+WARP_MODE=proxy
+WARP_PROXY_PORT=40000
+# DoT-резолверы (хост#имя_сертификата), через пробел. По умолчанию Cloudflare.
+# Пример Google (лучше резолвит proton, но отдаёт другие edge-IP Instagram):
+# DOT_RESOLVERS="8.8.8.8#dns.google 8.8.4.4#dns.google"
+DOT_RESOLVERS="1.1.1.1#cloudflare-dns.com 1.0.0.1#cloudflare-dns.com"
+# IP-заглушка DNS вашего провайдера (для проверки в `zapretctl dns status`).
+# 78.29.1.40 — пример для конкретного провайдера; при необходимости замените.
+DNS_BLOCKED_IP=78.29.1.40

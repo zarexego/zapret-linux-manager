@@ -1,0 +1,9 @@
+# runtime / личные файлы
+/config
+/results/
+*.bak
+*.bak.*
+*.backup
+*.log
+/engine/conf.env
+/engine/zapret-latest/.service/

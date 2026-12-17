@@ -1,0 +1,781 @@
+#!/usr/bin/env bash
+#
+# zapretctl — компактный лаунчер для zapret (DPI-desync) + Cloudflare WARP.
+#
+# Проект: zapret-linux-manager (оркестратор поверх движка nfqws и warp-cli).
+# Не переписывает nfqws/nftables: управляет существующим сервисом zapret и warp-svc.
+#
+# Использование:
+#   zapretctl status                 показать состояние
+#   zapretctl doctor                 проверить зависимости/сеть
+#   zapretctl start [MODE]           запустить (zapret|warp|warp-proxy|off)
+#   zapretctl stop                   всё выключить
+#   zapretctl restart                применить текущий MODE заново
+#   zapretctl strategy list|set N|auto
+#   zapretctl warp register|on|off|status
+#
+set -uo pipefail
+
+ORIG_ARGS=("$@")
+ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+CONF="${ZAPRETCTL_CONF:-$ROOT/config}"
+
+# --- значения по умолчанию -------------------------------------------------
+MODE=zapret
+ZAPRET_DIR="$ROOT/engine"
+ZAPRET_SERVICE=zapret-engine.service
+ZAPRET_STRATEGY=general_alt11.bat
+ZAPRET_INTERFACE=any
+WARP_MODE=proxy
+WARP_PROXY_PORT=40000
+DOT_RESOLVERS="1.1.1.1#cloudflare-dns.com 1.0.0.1#cloudflare-dns.com"
+DNS_BLOCKED_IP=78.29.1.40
+
+BOOT_UNIT=/etc/systemd/system/zapretctl.service
+ENGINE_UNIT=/etc/systemd/system/zapret-engine.service
+WARP_PROXY_UNIT=/etc/systemd/system/warp-proxy-autoconnect.service
+LEGACY_SERVICE=zapret_discord_youtube.service
+
+# --- оформление ------------------------------------------------------------
+if [[ -t 1 ]]; then R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; B=$'\e[36m'; D=$'\e[2m'; N=$'\e[0m'; else R=; G=; Y=; B=; D=; N=; fi
+msg()  { printf '%s\n' "$*"; }
+ok()   { printf '%s✔%s %s\n' "$G" "$N" "$*"; }
+warn() { printf '%s!%s %s\n' "$Y" "$N" "$*"; }
+err()  { printf '%s✘%s %s\n' "$R" "$N" "$*"; }
+hdr()  { printf '%s== %s ==%s\n' "$B" "$*" "$N"; }
+
+die() { err "$*"; exit 1; }
+
+load_conf() {
+  [[ -f "$CONF" ]] || return 0
+  local line k v
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ ^[[:space:]]*$ || "$line" =~ ^[[:space:]]*# ]] && continue
+    [[ "$line" == *=* ]] || continue
+    k="${line%%=*}"; v="${line#*=}"
+    k="${k#"${k%%[![:space:]]*}"}"; k="${k%"${k##*[![:space:]]}"}"
+    v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+    if [[ ${#v} -ge 2 && ${v:0:1} == '"' && ${v: -1} == '"' ]]; then
+      v="${v:1:${#v}-2}"
+    fi
+    case "$k" in
+      MODE) MODE="$v" ;;
+      ZAPRET_DIR) ZAPRET_DIR="${v//\$\{ROOT\}/$ROOT}" ;;
+      ZAPRET_SERVICE) ZAPRET_SERVICE="$v" ;;
+      ZAPRET_STRATEGY) ZAPRET_STRATEGY="$v" ;;
+      ZAPRET_INTERFACE) ZAPRET_INTERFACE="$v" ;;
+      WARP_MODE) WARP_MODE="$v" ;;
+      WARP_PROXY_PORT) WARP_PROXY_PORT="$v" ;;
+      DOT_RESOLVERS) DOT_RESOLVERS="$v" ;;
+      DNS_BLOCKED_IP) DNS_BLOCKED_IP="$v" ;;
+    esac
+  done <"$CONF"
+  case "$MODE" in zapret|warp|warp-proxy|off) ;; *) die "config: неверный MODE='$MODE'" ;; esac
+  case "$WARP_MODE" in proxy|warp) ;; *) die "config: неверный WARP_MODE='$WARP_MODE'" ;; esac
+  [[ "$WARP_PROXY_PORT" =~ ^[0-9]+$ ]] || die "config: WARP_PROXY_PORT не число"
+  [[ "$ZAPRET_SERVICE" =~ ^[A-Za-z0-9_.@-]+$ ]] || die "config: неверный ZAPRET_SERVICE"
+  [[ "$ZAPRET_STRATEGY" =~ ^[A-Za-z0-9_.-]+$ ]] || die "config: неверный ZAPRET_STRATEGY"
+  [[ "$ZAPRET_INTERFACE" =~ ^[A-Za-z0-9_.:@-]+$ ]] || die "config: неверный ZAPRET_INTERFACE"
+  [[ "$DOT_RESOLVERS" =~ ^[A-Za-z0-9.:#-]+(\ [A-Za-z0-9.:#-]+)*$ ]] || die "config: неверный DOT_RESOLVERS"
+  [[ "$DNS_BLOCKED_IP" =~ ^[0-9.]+$ ]] || die "config: неверный DNS_BLOCKED_IP"
+}
+load_conf
+
+need_root() {
+  if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+    exec sudo -- "${BASH_SOURCE[0]}" "${ORIG_ARGS[@]}"
+  fi
+}
+
+save_conf() {
+  local zdir="$ZAPRET_DIR"
+  case "$zdir" in
+    "$ROOT"/*) zdir='${ROOT}/'"${zdir#"$ROOT/"}" ;;
+  esac
+  cat >"$CONF" <<EOF
+# zapret-linux-manager — launcher settings (сгенерировано zapretctl)
+MODE=$MODE
+ZAPRET_DIR=$zdir
+ZAPRET_SERVICE=$ZAPRET_SERVICE
+ZAPRET_STRATEGY=$ZAPRET_STRATEGY
+ZAPRET_INTERFACE=$ZAPRET_INTERFACE
+WARP_MODE=$WARP_MODE
+WARP_PROXY_PORT=$WARP_PROXY_PORT
+DOT_RESOLVERS="$DOT_RESOLVERS"
+DNS_BLOCKED_IP=$DNS_BLOCKED_IP
+EOF
+}
+
+# --- проверки состояния ----------------------------------------------------
+zapret_active()  { systemctl is-active --quiet "$ZAPRET_SERVICE" 2>/dev/null; }
+warp_svc_active(){ systemctl is-active --quiet warp-svc.service 2>/dev/null; }
+warp_registered(){ warp-cli --accept-tos registration show >/dev/null 2>&1; }
+warp_connected() { warp-cli --accept-tos status 2>/dev/null | grep -qi 'Connected'; }
+
+probe() { local c; c=$(curl -sS -m 8 -o /dev/null -w '%{http_code}' "$1" 2>/dev/null); printf '%s' "${c:-000}"; }
+is_up() { [[ "$1" =~ ^(2|3) ]]; }
+conn() {
+  local name=$1 url=$2 code
+  code=$(probe "$url")
+  if is_up "$code"; then ok "$name ($code)"; else err "$name ($code)"; fi
+}
+
+# --- движок zapret ---------------------------------------------------------
+set_zapret_conf() {
+  local f="$ZAPRET_DIR/conf.env"
+  [[ -d "$ZAPRET_DIR" ]] || die "ZAPRET_DIR не найден: $ZAPRET_DIR"
+  cat >"$f" <<EOF
+interface=$ZAPRET_INTERFACE
+gamefiltertcp=false
+gamefilterudp=false
+strategy=$ZAPRET_STRATEGY
+firewall_backend=auto
+EOF
+}
+
+engine_unit_content() {
+  cat <<EOF
+[Unit]
+Description=zapret engine (nfqws) [zapret-linux-manager]
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory="$ZAPRET_DIR"
+User=root
+ExecStart=/usr/bin/env bash "$ZAPRET_DIR/service.sh" daemon
+ExecStop=/usr/bin/env bash "$ZAPRET_DIR/service.sh" kill
+ExecStopPost=/usr/bin/env echo "zapret engine stopped"
+PIDFile=/run/zapret-engine.pid
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+ensure_engine_unit() {
+  [[ ${EUID:-$(id -u)} -eq 0 ]] || return 0
+  local tmp; tmp=$(mktemp)
+  engine_unit_content >"$tmp"
+  if [[ ! -f "$ENGINE_UNIT" ]] || ! cmp -s "$tmp" "$ENGINE_UNIT"; then
+    install -m 0644 "$tmp" "$ENGINE_UNIT"
+    systemctl daemon-reload
+  fi
+  rm -f "$tmp"
+}
+
+sync_user_lists() {
+  local ul="$ZAPRET_DIR/user-lists" ll="$ZAPRET_DIR/zapret-latest/lists"
+  [[ -d "$ul" && -d "$ll" ]] || return 0
+  local f
+  for f in list-general-user.txt list-exclude-user.txt ipset-exclude-user.txt; do
+    [[ -f "$ul/$f" ]] && cp -f "$ul/$f" "$ll/$f"
+  done
+}
+
+ensure_warp_proxy_unit() {
+  [[ ${EUID:-$(id -u)} -eq 0 ]] || return 0
+  command -v warp-cli >/dev/null 2>&1 || return 0
+  local wcli; wcli=$(command -v warp-cli)
+  cat >"$WARP_PROXY_UNIT" <<EOF
+[Unit]
+Description=Cloudflare WARP proxy auto-connect (zapret-linux-manager)
+After=network-online.target warp-svc.service
+Wants=network-online.target warp-svc.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for i in \$(seq 1 15); do $wcli --accept-tos status >/dev/null 2>&1 && break; sleep 1; done; $wcli --accept-tos mode proxy; $wcli --accept-tos proxy port $WARP_PROXY_PORT; $wcli --accept-tos connect'
+ExecStop=$wcli --accept-tos disconnect
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable warp-proxy-autoconnect.service >/dev/null 2>&1 || true
+}
+
+start_zapret() {
+  ensure_engine_unit
+  sync_user_lists
+  if [[ "$ZAPRET_SERVICE" != "$LEGACY_SERVICE" ]] && systemctl is-active --quiet "$LEGACY_SERVICE" 2>/dev/null; then
+    systemctl stop "$LEGACY_SERVICE" >/dev/null 2>&1 || true
+  fi
+  set_zapret_conf
+  systemctl restart "$ZAPRET_SERVICE" >/dev/null 2>&1
+  sleep 2
+  if zapret_active && pgrep -x nfqws >/dev/null; then
+    ok "zapret запущен (strategy=$ZAPRET_STRATEGY, iface=$ZAPRET_INTERFACE)"
+  else
+    err "zapret не поднялся"
+    journalctl -u "$ZAPRET_SERVICE" -n 15 --no-pager 2>/dev/null | tail -15
+    return 1
+  fi
+}
+
+stop_zapret() {
+  systemctl stop "$ZAPRET_SERVICE" >/dev/null 2>&1 || true
+  ok "zapret остановлен"
+}
+
+# --- WARP ------------------------------------------------------------------
+start_warp() {
+  systemctl start warp-svc.service >/dev/null 2>&1 || { err "не удалось запустить warp-svc"; return 1; }
+  sleep 1
+  if ! warp_registered; then
+    warn "WARP не зарегистрирован — регистрирую (нужен интернет, принимаю ToS)..."
+    warp-cli --accept-tos registration new || { err "регистрация WARP не удалась (возможно, WARP блокируется провайдером)"; return 1; }
+  fi
+  if [[ "$WARP_MODE" == proxy ]]; then
+    warp-cli --accept-tos mode proxy   >/dev/null 2>&1
+    warp-cli --accept-tos proxy port "$WARP_PROXY_PORT" >/dev/null 2>&1
+  else
+    warp-cli --accept-tos mode warp    >/dev/null 2>&1
+  fi
+  warp-cli --accept-tos connect >/dev/null 2>&1
+  sleep 2
+  if warp_connected; then
+    if [[ "$WARP_MODE" == proxy ]]; then
+      ok "WARP подключён (proxy 127.0.0.1:$WARP_PROXY_PORT)"
+    else
+      ok "WARP подключён (полный туннель)"
+    fi
+  else
+    warn "WARP не подключился (провайдер может блокировать WARP)"
+  fi
+}
+
+stop_warp() {
+  warp-cli --accept-tos disconnect >/dev/null 2>&1 || true
+  systemctl stop warp-svc.service >/dev/null 2>&1 || true
+  ok "WARP остановлен"
+}
+
+# --- применение режима -----------------------------------------------------
+apply_mode() {
+  case "$MODE" in
+    zapret)
+      if [[ "$WARP_MODE" == proxy ]]; then
+        start_zapret
+      else
+        stop_warp >/dev/null; start_zapret
+      fi
+      ;;
+    warp)
+      stop_zapret >/dev/null
+      WARP_MODE=warp
+      start_warp
+      if ! warp_connected; then
+        warn "полный WARP не подключился (провайдер режет?) — откат на zapret"
+        stop_warp >/dev/null
+        MODE=zapret; WARP_MODE=proxy; save_conf
+        local _ifc; _ifc=$(dns_iface 2>/dev/null || true)
+        [[ -n "$_ifc" ]] && dns_apply "$_ifc" || true
+        start_zapret
+      fi
+      ;;
+    warp-proxy) start_zapret;           WARP_MODE=proxy; start_warp ;;
+    off)        stop_zapret >/dev/null; stop_warp >/dev/null; ok "всё выключено" ;;
+    *)          die "неизвестный MODE='$MODE' (zapret|warp|warp-proxy|off)" ;;
+  esac
+}
+
+# --- команды ---------------------------------------------------------------
+cmd_status() {
+  hdr "zapret-linux-manager: статус"
+  msg "конфиг: $CONF  (MODE=$MODE)"
+
+  if zapret_active; then
+    ok "zapret service ($ZAPRET_SERVICE): active"
+  else
+    local _st; _st=$(systemctl is-active "$ZAPRET_SERVICE" 2>/dev/null || true); _st=${_st:-unknown}
+    err "zapret service ($ZAPRET_SERVICE): $_st"
+    if [[ "$ZAPRET_SERVICE" != "$LEGACY_SERVICE" ]] && systemctl is-active --quiet "$LEGACY_SERVICE" 2>/dev/null; then
+      warn "активен старый движок ($LEGACY_SERVICE) — миграция: sudo ./zapretctl boot enable"
+    fi
+  fi
+  if pgrep -x nfqws >/dev/null; then ok "nfqws: pid $(pgrep -x nfqws | tr '\n' ' ')"; else err "nfqws: не запущен"; fi
+  msg "  strategy=$ZAPRET_STRATEGY  iface=$ZAPRET_INTERFACE"
+
+  if warp_svc_active; then ok "warp-svc: active"; else warn "warp-svc: не запущен"; fi
+  if warp_svc_active; then
+    if warp_registered; then ok "WARP: зарегистрирован"; else warn "WARP: НЕ зарегистрирован"; fi
+    if warp_connected; then ok "WARP: подключён"; else warn "WARP: не подключён"; fi
+  fi
+
+  hdr "доступность"
+  conn google  https://www.google.com
+  conn youtube https://www.youtube.com
+  conn discord https://discord.com
+}
+
+cmd_doctor() {
+  hdr "zapret-linux-manager: doctor"
+  local fail=0
+  chk() { if command -v "$1" >/dev/null 2>&1; then ok "$1: $(command -v "$1")"; else err "$1: НЕ найден"; fail=1; fi; }
+  chk curl; chk pgrep; chk systemctl; chk nft; chk warp-cli
+
+  if [[ -x "$ZAPRET_DIR/nfqws" ]]; then ok "nfqws: $ZAPRET_DIR/nfqws"; else err "nfqws: нет ($ZAPRET_DIR/nfqws)"; fail=1; fi
+  if [[ -d "$ZAPRET_DIR/zapret-latest" ]]; then ok "стратегии: $ZAPRET_DIR/zapret-latest"; else err "нет каталога стратегий"; fail=1; fi
+  if [[ -f "$ZAPRET_DIR/zapret-latest/$ZAPRET_STRATEGY" ]]; then ok "стратегия найдена: $ZAPRET_STRATEGY"; else err "стратегия не найдена: $ZAPRET_STRATEGY"; fail=1; fi
+
+  if [[ "$ZAPRET_INTERFACE" != any ]]; then
+    if ip link show "$ZAPRET_INTERFACE" >/dev/null 2>&1; then ok "интерфейс: $ZAPRET_INTERFACE"; else err "интерфейс не существует: $ZAPRET_INTERFACE"; fail=1; fi
+  else
+    msg "  интерфейс: any"
+  fi
+
+  hdr "доступность"
+  conn google  https://www.google.com
+  conn youtube https://www.youtube.com
+  conn discord https://discord.com
+
+  hdr "итог"
+  if (( fail == 0 )); then ok "базовые проверки пройдены"; else err "есть проблемы (см. выше)"; fi
+}
+
+cmd_start() {
+  [[ $# -ge 1 ]] && MODE="$1"
+  case "$MODE" in zapret|warp|warp-proxy|off) ;; *) die "MODE: zapret|warp|warp-proxy|off" ;; esac
+  need_root "$@"
+  save_conf
+  apply_mode
+}
+
+cmd_stop() {
+  local keep=0
+  [[ "${1:-}" == "--keep-mode" ]] && keep=1
+  need_root "$@"
+  if (( keep == 0 )); then MODE=off; save_conf; fi
+  stop_zapret >/dev/null; stop_warp >/dev/null
+  ok "всё выключено"
+}
+
+cmd_restart() {
+  need_root "$@"
+  save_conf
+  apply_mode
+}
+
+cmd_strategy() {
+  local sub=${1:-}
+  case "$sub" in
+    list)
+      local p="$ZAPRET_DIR/zapret-latest"
+      [[ -d "$p" ]] || die "нет каталога стратегий: $p"
+      ( cd "$p" && ls -1 *.bat 2>/dev/null | grep -v '^service.bat$' ) | sed 's/^/  /'
+      ;;
+    set)
+      local s=${2:-}; [[ -n "$s" ]] || die "укажите имя стратегии"
+      [[ -f "$ZAPRET_DIR/zapret-latest/$s" ]] || die "стратегия не найдена: $s"
+      ZAPRET_STRATEGY="$s"
+      need_root strategy set "$s"
+      save_conf
+      ok "стратегия: $ZAPRET_STRATEGY"
+      if zapret_active; then start_zapret; fi
+      ;;
+    auto)
+      need_root strategy auto
+      local candidates=(
+        general_alt11.bat general_alt10.bat general_alt12.bat general_nix1.bat
+        general_alt4.bat general_alt8.bat general_fake_tls_auto.bat
+        general_simple_fake.bat general.bat
+      )
+      local s
+      for s in "${candidates[@]}"; do
+        [[ -f "$ZAPRET_DIR/zapret-latest/$s" ]] || continue
+        msg "пробую $s ..."
+        ZAPRET_STRATEGY="$s"; set_zapret_conf
+        systemctl restart "$ZAPRET_SERVICE" >/dev/null 2>&1; sleep 2
+        local yt dc
+        yt=$(probe https://www.youtube.com); dc=$(probe https://discord.com)
+        if is_up "$yt" && is_up "$dc"; then
+          save_conf
+          ok "рабочая стратегия: $s (yt=$yt, dc=$dc)"
+          return 0
+        fi
+        warn "  не подошла (yt=$yt, dc=$dc)"
+      done
+      err "рабочая стратегия не найдена"
+      return 1
+      ;;
+    *)
+      msg "использование: zapretctl strategy {list|set NAME|auto}"
+      ;;
+  esac
+}
+
+cmd_warp() {
+  local sub=${1:-status}
+  case "$sub" in
+    status)
+      if warp_svc_active; then ok "warp-svc: active"; else warn "warp-svc: не запущен"; fi
+      if warp_svc_active && warp_registered; then ok "регистрация: есть"; else warn "регистрация: нет"; fi
+      if warp_svc_active && warp_connected; then ok "соединение: подключён"; else warn "соединение: нет"; fi
+      ;;
+    register)
+      need_root warp register
+      systemctl start warp-svc.service >/dev/null 2>&1
+      warp-cli --accept-tos registration new && ok "WARP зарегистрирован" || err "регистрация не удалась"
+      ;;
+    on)
+      need_root warp on
+      MODE=warp; WARP_MODE=warp; save_conf
+      apply_mode
+      ;;
+    proxy)
+      need_root warp proxy
+      WARP_MODE=proxy
+      [[ "$MODE" == warp ]] && MODE=zapret
+      save_conf
+      ensure_warp_proxy_unit
+      start_warp
+      ;;
+    off)
+      need_root warp off
+      stop_warp
+      ;;
+    *) msg "использование: zapretctl warp {status|register|on|proxy|off}" ;;
+  esac
+}
+
+# --- DNS-over-TLS (обход DNS-подмены) --------------------------------------
+dns_iface(){ ip -4 route show default 2>/dev/null | awk 'NR==1{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}'; }
+DOT_MARKER=/etc/zapret-linux-manager/dns-dot.on
+DOT_DISPATCH=/etc/NetworkManager/dispatcher.d/90-zapret-dot
+
+dns_apply(){
+  local ifc=$1 r
+  local -a rv=()
+  for r in $DOT_RESOLVERS; do rv+=("$r"); done
+  resolvectl dns "$ifc" "${rv[@]}" >/dev/null 2>&1
+  resolvectl dnsovertls "$ifc" yes >/dev/null 2>&1
+  resolvectl flush-caches >/dev/null 2>&1
+}
+
+dns_install_dispatcher(){
+  mkdir -p /etc/zapret-linux-manager
+  cat >"$DOT_DISPATCH" <<EOF
+#!/bin/sh
+# managed by zapret-linux-manager: DoT на default-route интерфейсе
+[ -f /etc/zapret-linux-manager/dns-dot.on ] || exit 0
+case "\$2" in up|connectivity-change) ;; *) exit 0 ;; esac
+/usr/bin/ip -4 route show default 2>/dev/null | /usr/bin/grep -q "dev \$1 " || exit 0
+/usr/bin/resolvectl dns "\$1" $DOT_RESOLVERS
+/usr/bin/resolvectl dnsovertls "\$1" yes
+/usr/bin/resolvectl flush-caches
+EOF
+  chmod 755 "$DOT_DISPATCH"
+  : >"$DOT_MARKER"
+}
+
+cmd_dns(){
+  local sub=${1:-status}
+  case "$sub" in
+    status)
+      local ifc ip; ifc=$(dns_iface)
+      msg "интерфейс: ${ifc:-?}"
+      if [[ -n "$ifc" ]]; then
+        resolvectl status "$ifc" 2>/dev/null | grep -E 'Protocols|Current DNS Server|DNS Servers' | sed 's/^/  /'
+      fi
+      if [[ -f "$DOT_MARKER" ]]; then ok "постоянно: DoT включён (dispatcher)"; else warn "постоянно: DoT выключен"; fi
+      ip=$(getent ahostsv4 www.instagram.com 2>/dev/null | awk 'NR==1{print $1}')
+      if [[ -z "$ip" ]]; then warn "instagram: нет ответа"
+      elif [[ "$ip" == "$DNS_BLOCKED_IP" ]]; then err "instagram → $ip (DNS подменяется)"
+      else ok "instagram → $ip (реальный IP)"; fi
+      ;;
+    on)
+      need_root dns on
+      local ifc; ifc=$(dns_iface)
+      [[ -n "$ifc" ]] || die "не нашёл default-интерфейс"
+      dns_install_dispatcher
+      dns_apply "$ifc"
+      sleep 1
+      local ip; ip=$(getent ahostsv4 www.instagram.com 2>/dev/null | awk 'NR==1{print $1}')
+      if [[ "$ip" == "$DNS_BLOCKED_IP" || -z "$ip" ]]; then
+        err "DNS всё ещё не переключился (instagram → ${ip:-?})"; return 1
+      fi
+      ok "DoT включён на $ifc; instagram → $ip"
+      ok "постоянно: включено (NM-dispatcher $DOT_DISPATCH)"
+      ;;
+    off)
+      need_root dns off
+      local ifc; ifc=$(dns_iface)
+      rm -f "$DOT_MARKER" "$DOT_DISPATCH"
+      [[ -n "$ifc" ]] && resolvectl revert "$ifc" >/dev/null 2>&1 || true
+      resolvectl flush-caches >/dev/null 2>&1 || true
+      ok "DNS возвращён к DHCP (постоянный DoT снят)"
+      ;;
+    test)
+      local host=${2:-www.instagram.com} ip
+      ip=$(getent ahostsv4 "$host" 2>/dev/null | awk 'NR==1{print $1}')
+      msg "$host → ${ip:-?}"
+      curl -s -m 8 -o /dev/null -w '  curl: code=%{http_code} ip=%{remote_ip}\n' "https://$host/" 2>&1 || true
+      ;;
+    *) msg "использование: zapretctl dns {status|on|off|test [домен]}" ;;
+  esac
+}
+
+cmd_boot_print() {
+  cat <<EOF
+[Unit]
+Description=zapret-linux-manager boot apply (zapretctl)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$ROOT/zapretctl restart
+ExecStop=$ROOT/zapretctl stop --keep-mode
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+cmd_boot() {
+  local sub=${1:-status}
+  case "$sub" in
+    print)
+      cmd_boot_print
+      ;;
+    status)
+      if [[ -f "$BOOT_UNIT" ]]; then ok "unit: $BOOT_UNIT"; else warn "unit не установлен"; fi
+      if [[ -f "$ENGINE_UNIT" ]]; then ok "engine unit: $ENGINE_UNIT"; else warn "engine unit не установлен"; fi
+      if systemctl is-enabled --quiet zapretctl.service 2>/dev/null; then ok "zapretctl.service: enabled"; else warn "zapretctl.service: не enabled"; fi
+      if systemctl is-active --quiet zapretctl.service 2>/dev/null; then ok "zapretctl.service: active"; else warn "zapretctl.service: не active"; fi
+      if systemctl is-enabled --quiet "$LEGACY_SERVICE" 2>/dev/null; then warn "старый $LEGACY_SERVICE: enabled (конфликт при автозапуске)"; else ok "старый $LEGACY_SERVICE: отключён"; fi
+      ;;
+    enable)
+      need_root boot enable
+      msg "отключаю старый движок/автозапуск: $LEGACY_SERVICE"
+      systemctl disable --now "$LEGACY_SERVICE" >/dev/null 2>&1 || true
+      ensure_engine_unit
+      ensure_warp_proxy_unit
+      cmd_boot_print >"$BOOT_UNIT"
+      systemctl daemon-reload
+      systemctl enable zapretctl.service >/dev/null 2>&1
+      systemctl restart zapretctl.service >/dev/null 2>&1
+      if systemctl is-active --quiet zapretctl.service; then
+        ok "автозапуск включён (zapretctl.service → $ZAPRET_SERVICE, MODE=$MODE)"
+      else
+        err "zapretctl.service не запустился:"
+        journalctl -u zapretctl.service -n 15 --no-pager 2>/dev/null | tail -15
+        return 1
+      fi
+      ;;
+    disable)
+      need_root boot disable
+      systemctl disable --now zapretctl.service >/dev/null 2>&1 || true
+      systemctl disable --now warp-proxy-autoconnect.service >/dev/null 2>&1 || true
+      systemctl stop "$ZAPRET_SERVICE" >/dev/null 2>&1 || true
+      rm -f "$BOOT_UNIT" "$ENGINE_UNIT" "$WARP_PROXY_UNIT"
+      systemctl daemon-reload
+      if systemctl list-unit-files "$LEGACY_SERVICE" 2>/dev/null | grep -q "^$LEGACY_SERVICE"; then
+        systemctl enable --now "$LEGACY_SERVICE" >/dev/null 2>&1 || true
+        ok "автозапуск zapretctl отключён, восстановлен старый $LEGACY_SERVICE"
+      else
+        ok "автозапуск zapretctl отключён"
+      fi
+      ;;
+    *)
+      msg "использование: zapretctl boot {print|status|enable|disable}"
+      ;;
+  esac
+}
+
+# --- интерактивное меню ----------------------------------------------------
+menu_pause(){ read -rp $'\nEnter — продолжить...' _; }
+menu_clear(){ command -v clear >/dev/null && clear || printf '\033[H\033[2J'; }
+
+menu_header(){
+  menu_clear
+  local st w
+  if zapret_active; then st="${G}● включён${N}"; else st="${R}○ выключен${N}"; fi
+  if warp_svc_active && warp_connected; then w="${G}● on${N}"; else w="${D}○ off${N}"; fi
+  printf '%s╔══════════════════════════════════════════════╗%s\n' "$B" "$N"
+  printf '%s║%s  zapret-linux-manager                      %s║%s\n' "$B" "$N" "$B" "$N"
+  printf '%s╚══════════════════════════════════════════════╝%s\n' "$B" "$N"
+  printf '  обход: %b   WARP: %b   MODE=%s\n' "$st" "$w" "$MODE"
+  printf '  стратегия: %s\n' "$ZAPRET_STRATEGY"
+  printf '  конфиг: %s\n' "$CONF"
+  printf '%s──────────────────────────────────────────────%s\n' "$D" "$N"
+}
+
+menu_strategy_pick(){
+  local d="$ZAPRET_DIR/zapret-latest" f
+  mapfile -t arr < <( cd "$d" 2>/dev/null && ls -1 *.bat 2>/dev/null | grep -v '^service\.bat$' )
+  ((${#arr[@]})) || { err "стратегии не найдены"; return; }
+  local i
+  for ((i=0;i<${#arr[@]};i++)); do printf '  %2d) %s\n' "$((i+1))" "${arr[$i]}"; done
+  read -rp $'\nНомер стратегии (0 — назад): ' n
+  [[ "$n" =~ ^[0-9]+$ ]] || return
+  (( n == 0 )) && return
+  (( n >= 1 && n <= ${#arr[@]} )) || { err "нет такого номера"; return; }
+  cmd_strategy set "${arr[$((n-1))]}"
+}
+
+menu_tune(){
+  while true; do
+    menu_header
+    printf '  Подбор стратегий\n'
+    printf '  1) Проверить текущую сеть (probe default)\n'
+    printf '  2) Матрица: профиль default\n'
+    printf '  3) Матрица: профиль youtube\n'
+    printf '  4) Матрица: профиль discord\n'
+    printf '  5) Матрица: профиль all\n'
+    printf '  6) default + применить лучшую (--apply)\n'
+    printf '  0) Назад\n'
+    read -rp $'\n> ' c
+    case "$c" in
+      1) bash "$ROOT/tune.sh" probe --profile default; menu_pause ;;
+      2) bash "$ROOT/tune.sh" run --profile default; menu_pause ;;
+      3) bash "$ROOT/tune.sh" run --profile youtube; menu_pause ;;
+      4) bash "$ROOT/tune.sh" run --profile discord; menu_pause ;;
+      5) bash "$ROOT/tune.sh" run --profile all; menu_pause ;;
+      6) bash "$ROOT/tune.sh" run --profile default --apply; menu_pause ;;
+      0) return ;;
+    esac
+  done
+}
+
+menu_warp(){
+  while true; do
+    menu_header
+    printf '  WARP\n'
+    printf '  1) Статус\n  2) Регистрация (--accept-tos)\n  3) Включить (полный туннель)\n'
+    printf '  4) Включить (SOCKS5 прокси)\n  5) Выключить\n  0) Назад\n'
+    read -rp $'\n> ' c
+    case "$c" in
+      1) cmd_warp status; menu_pause ;;
+      2) cmd_warp register; menu_pause ;;
+      3) cmd_warp on; menu_pause ;;
+      4) cmd_warp proxy; menu_pause ;;
+      5) cmd_warp off; menu_pause ;;
+      0) return ;;
+    esac
+  done
+}
+
+menu_dns(){
+  while true; do
+    menu_header
+    printf '  DNS-over-TLS (обход подмены DNS)\n'
+    printf '  1) Статус\n  2) Включить DoT (Cloudflare)\n  3) Выключить (вернуть DHCP)\n  4) Тест домена\n  0) Назад\n'
+    read -rp $'\n> ' c
+    case "$c" in
+      1) cmd_dns status; menu_pause ;;
+      2) cmd_dns on; menu_pause ;;
+      3) cmd_dns off; menu_pause ;;
+      4) read -rp 'домен: ' d; cmd_dns test "$d"; menu_pause ;;
+      0) return ;;
+    esac
+  done
+}
+
+menu_boot(){
+  while true; do
+    menu_header
+    printf '  Автозапуск (systemd)\n'
+    printf '  1) Статус\n  2) Включить\n  3) Выключить\n  0) Назад\n'
+    read -rp $'\n> ' c
+    case "$c" in
+      1) cmd_boot status; menu_pause ;;
+      2) cmd_boot enable; menu_pause ;;
+      3) cmd_boot disable; menu_pause ;;
+      0) return ;;
+    esac
+  done
+}
+
+menu_config(){
+  menu_header
+  printf '  Конфиг: %s\n\n' "$CONF"
+  sed 's/^/    /' "$CONF" 2>/dev/null
+  read -rp $'\nРедактировать? (y/N): ' e
+  if [[ "${e:-N}" =~ ^[Yy]$ ]]; then
+    local owner; owner=$(stat -c '%u:%g' "$CONF" 2>/dev/null)
+    "${EDITOR:-nano}" "$CONF"
+    [[ -n "$owner" ]] && chown "$owner" "$CONF" 2>/dev/null || true
+    ok "сохранено. Применить: restart"
+  fi
+}
+
+cmd_menu(){
+  if [[ ${EUID:-$(id -u)} -ne 0 && "${ZAPRETCTL_NO_SUDO:-0}" != 1 ]]; then
+    msg "Меню управления требует root — запрашиваю sudo..."
+    exec sudo -- "$ROOT/zapretctl" menu
+  fi
+  while true; do
+    menu_header
+    printf '  1) Статус\n'
+    printf '  2) Включить обход (start zapret)\n'
+    printf '  3) Выключить (stop)\n'
+    printf '  4) Перезапустить (restart)\n'
+    printf '  5) Выбрать стратегию\n'
+    printf '  6) Подобрать стратегию (tune)\n'
+    printf '  7) WARP\n'
+    printf '  8) Автозапуск\n'
+    printf '  9) Диагностика (doctor)\n'
+    printf ' 10) DNS (DoT)\n'
+    printf ' 11) Конфиг\n'
+    printf '  0) Выход\n'
+    read -rp $'\n> ' c
+    case "$c" in
+      1) cmd_status; menu_pause ;;
+      2) MODE=zapret; save_conf; apply_mode; menu_pause ;;
+      3) cmd_stop; menu_pause ;;
+      4) cmd_restart; menu_pause ;;
+      5) menu_strategy_pick; menu_pause ;;
+      6) menu_tune ;;
+      7) menu_warp ;;
+      8) menu_boot ;;
+      9) cmd_doctor; menu_pause ;;
+      10) menu_dns ;;
+      11) menu_config; menu_pause ;;
+      0) break ;;
+    esac
+  done
+}
+
+usage() {
+  cat <<EOF
+zapretctl — zapret + Cloudflare WARP launcher
+
+  status                    состояние и доступность
+  doctor                    проверка зависимостей/стратегии/сети
+  start [MODE]              запустить: zapret | warp | warp-proxy | off
+  stop                      всё выключить
+  restart                   применить текущий MODE заново
+  strategy list             список стратегий
+  strategy set NAME         выбрать стратегию
+  strategy auto             подобрать рабочую стратегию
+  warp status|register|on|proxy|off
+  dns status|on|off|test [домен]     DNS-over-TLS (обход подмены DNS)
+  boot print|status|enable|disable   автозапуск через systemd
+  tune [опции]              подбор стратегий по сервисам (см. tune.sh --help)
+  menu                      интерактивное меню управления
+
+Конфиг: $CONF
+EOF
+}
+
+# --- main ------------------------------------------------------------------
+case "${1:-}" in
+  status)   cmd_status ;;
+  doctor)   cmd_doctor ;;
+  start)    shift; cmd_start "$@" ;;
+  stop)     shift; cmd_stop "$@" ;;
+  restart)  cmd_restart ;;
+  strategy) shift; cmd_strategy "$@" ;;
+  warp)     shift; cmd_warp "$@" ;;
+  dns)      shift; cmd_dns "$@" ;;
+  boot)     shift; cmd_boot "$@" ;;
+  tune)     shift; exec "$ROOT/tune.sh" "$@" ;;
+  menu)     shift; cmd_menu ;;
+  -h|--help|help|"") usage ;;
+  *) err "неизвестная команда: $1"; usage; exit 1 ;;
+esac
