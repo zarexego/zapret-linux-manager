@@ -20,7 +20,9 @@ fi
 rm -rf /etc/zapret-linux-manager
 rm -f /etc/systemd/system/warp-proxy-autoconnect.service \
       /etc/systemd/system/zapretctl.service \
-      /etc/systemd/system/zapret-engine.service
+      /etc/systemd/system/zapret-engine.service \
+      /etc/systemd/system/zapret-watchdog.service \
+      /etc/systemd/system/zapret-watchdog.timer
 
 # Удаляем только управляемую запись proton из /etc/hosts (если есть)
 if grep -qF '# zapret-linux-manager proton (managed)' /etc/hosts 2>/dev/null; then

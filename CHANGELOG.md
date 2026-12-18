@@ -12,6 +12,46 @@
   создавать собственные `.bat` в `engine/custom-strategies/` (в репозиторий не
   входят).
 
+### Надёжность (GGC, watchdog, tune v2, откат)
+
+- GGC-ipset вынесен из вендорного `ipset-all.txt`: добавлены
+  `engine/ggc.sh`, ручной `engine/user-lists/ipset-ggc-user.txt`, шаблон
+  `ggc-hosts.txt` и генерируемые `ipset-ggc-auto.txt` / runtime
+  `lists/ipset-ggc.txt`. `engine/service.sh` подставляет
+  `--ipset=lists/ipset-ggc.txt` в группы правил с `ipset-all.txt`.
+- `ggc update` строит автосписок /24 из `*.googlevideo.com` на watch-странице
+  YouTube; при 429/сетевой ошибке сохраняет прежний автосписок и использует
+  ручные хосты, не затирая данные redirector-диапазоном.
+- Добавлены `zapretctl ggc show|sync|update`.
+- Добавлен `engine/watchdog.sh` + systemd timer (`zapretctl watchdog
+  status|enable|disable`): проверка сервиса/`nfqws`/`inet zapretunix`/YouTube,
+  2 страйка для сетевых сбоев, не более 3 перезапусков в час, откат на
+  last-good, пауза на `tune.lock` и при `MODE=off/warp`. `boot enable` включает
+  watchdog, `boot disable` удаляет его юниты.
+- `tune.sh` v2: QUIC-пробы через `curl --http3-only`, проба `yt_ggc_sabr`
+  (weight 8) по реальному `serverAbrStreamingUrl` с кэшем
+  `engine/state/yt-probe.url`, деградация без HTTP/3/кэша, lock
+  `engine/state/tune.lock`, сохранение предыдущих `conf.env`/`config` и откат
+  при неудачном `--apply`.
+- Добавлены last-good и откат: `zapretctl rollback`, автоматический откат при
+  ошибке `start/restart`/`strategy set`/tune apply; `last-good` обновляется
+  только после успешного применения. `status` показывает GGC/watchdog,
+  `doctor` проверяет новые скрипты и HTTP/3 в curl.
+- Обновлены `install.sh`/`uninstall.sh` (права/установка/удаление watchdog и
+  GGC-файлов), `.gitignore`, `README.md`, `THIRD_PARTY.md`.
+- Проверено: `bash -n`, парсинг всех стратегий с инъекцией GGC, mock-тесты
+  service/cleanup, watchdog (восстановление, сетевой страйк, лимит 3/час,
+  откат), `zapretctl` (rollback при сбое warp-proxy/strategy, ggc update),
+  tune `--apply` (успех/откат). Live-применение и push — за пользователем.
+
+### Известные ограничения
+
+- `yt_ggc_sabr` проверяет доступность SABR-эндпоинта по HTTP/3 (ответ
+  400/403 считается признаком живого GGC-пути), но не гарантирует
+  воспроизведение видеопотока YouTube.
+- Автосписок GGC зависит от разметки watch-страницы YouTube; при 429/бот-блоке
+  используется кэш/прежний автосписок/ручные списки.
+
 ## v0.1.0 — 2026-12-17
 
 Первый публичный релиз.

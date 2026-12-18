@@ -9,7 +9,15 @@ distributed under the MIT `LICENSE`. The vendored third-party components under
 - `zapretctl`, `tune.sh`, `install.sh`, `uninstall.sh`
 - `engine/service.sh` — self-contained nfqws/nftables launcher written for this
   project (no code from other Linux wrappers is vendored)
+- `engine/ggc.sh` — GGC-ipset generator/synchronizer
+- `engine/watchdog.sh` — service/watchdog health checks and recovery
 - `engine/user-lists/` — user-maintained domain and ipset lists
+  (`ipset-ggc-user.txt`, `ggc-hosts.txt`, etc.)
+
+Generated runtime files are not part of the source distribution and are
+ignored by git: `engine/user-lists/ipset-ggc-auto.txt`,
+`engine/zapret-latest/lists/ipset-ggc.txt`, `engine/zapret-latest/conf.env`,
+`engine/state/`, and runtime-synchronized list copies.
 
 ## zapret (`engine/zapret-latest/`, `engine/nfqws`)
 

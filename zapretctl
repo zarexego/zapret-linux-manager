@@ -34,6 +34,8 @@ DNS_BLOCKED_IP=78.29.1.40
 BOOT_UNIT=/etc/systemd/system/zapretctl.service
 ENGINE_UNIT=/etc/systemd/system/zapret-engine.service
 WARP_PROXY_UNIT=/etc/systemd/system/warp-proxy-autoconnect.service
+WATCHDOG_SERVICE_UNIT=/etc/systemd/system/zapret-watchdog.service
+WATCHDOG_TIMER_UNIT=/etc/systemd/system/zapret-watchdog.timer
 LEGACY_SERVICE=zapret_discord_youtube.service
 
 # --- оформление ------------------------------------------------------------
@@ -80,6 +82,7 @@ load_conf() {
   [[ "$DNS_BLOCKED_IP" =~ ^[0-9.]+$ ]] || die "config: неверный DNS_BLOCKED_IP"
 }
 load_conf
+STATE_DIR="$ZAPRET_DIR/state"
 
 need_root() {
   if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
@@ -172,6 +175,40 @@ sync_user_lists() {
   for f in list-general-user.txt list-exclude-user.txt ipset-exclude-user.txt; do
     [[ -f "$ul/$f" ]] && cp -f "$ul/$f" "$ll/$f"
   done
+  if [[ -f "$ZAPRET_DIR/ggc.sh" ]]; then
+    bash "$ZAPRET_DIR/ggc.sh" sync >/dev/null 2>&1 || true
+  fi
+}
+
+# --- last-good / откат ------------------------------------------------------
+ensure_state_dir(){ mkdir -p "$STATE_DIR" 2>/dev/null || true; }
+write_last_good(){
+  ensure_state_dir
+  cat >"$STATE_DIR/last-good.conf" <<EOF
+MODE=$MODE
+ZAPRET_STRATEGY=$ZAPRET_STRATEGY
+ZAPRET_INTERFACE=$ZAPRET_INTERFACE
+WARP_MODE=$WARP_MODE
+EOF
+}
+state_get(){
+  awk -F= -v k="$2" '$1==k { v=substr($0,index($0,"=")+1); gsub(/^[ \t"]+|[ \t"]+$/,"",v); out=v } END { print out }' "$1" 2>/dev/null
+}
+restore_last_good(){
+  local f="$STATE_DIR/last-good.conf" mode strategy iface wmode
+  [[ -f "$f" ]] || return 1
+  mode=$(state_get "$f" MODE)
+  strategy=$(state_get "$f" ZAPRET_STRATEGY)
+  iface=$(state_get "$f" ZAPRET_INTERFACE)
+  wmode=$(state_get "$f" WARP_MODE)
+  case "$mode" in zapret|warp|warp-proxy|off) ;; *) return 1 ;; esac
+  [[ -n "$strategy" && -f "$ZAPRET_DIR/zapret-latest/$strategy" ]] || return 1
+  MODE=$mode
+  ZAPRET_STRATEGY=$strategy
+  ZAPRET_INTERFACE=${iface:-any}
+  WARP_MODE=${wmode:-proxy}
+  save_conf
+  apply_mode
 }
 
 ensure_warp_proxy_unit() {
@@ -208,6 +245,7 @@ start_zapret() {
   sleep 2
   if zapret_active && pgrep -x nfqws >/dev/null; then
     ok "zapret запущен (strategy=$ZAPRET_STRATEGY, iface=$ZAPRET_INTERFACE)"
+    return 0
   else
     err "zapret не поднялся"
     journalctl -u "$ZAPRET_SERVICE" -n 15 --no-pager 2>/dev/null | tail -15
@@ -276,7 +314,11 @@ apply_mode() {
         start_zapret
       fi
       ;;
-    warp-proxy) start_zapret;           WARP_MODE=proxy; start_warp ;;
+    warp-proxy)
+      start_zapret || return 1
+      WARP_MODE=proxy
+      start_warp || return 1
+      ;;
     off)        stop_zapret >/dev/null; stop_warp >/dev/null; ok "всё выключено" ;;
     *)          die "неизвестный MODE='$MODE' (zapret|warp|warp-proxy|off)" ;;
   esac
@@ -298,6 +340,13 @@ cmd_status() {
   fi
   if pgrep -x nfqws >/dev/null; then ok "nfqws: pid $(pgrep -x nfqws | tr '\n' ' ')"; else err "nfqws: не запущен"; fi
   msg "  strategy=$ZAPRET_STRATEGY  iface=$ZAPRET_INTERFACE"
+  if [[ -s "$ZAPRET_DIR/zapret-latest/lists/ipset-ggc.txt" ]]; then
+    local ggc_n; ggc_n=$(grep -vcE '^[[:space:]]*(#|$)' "$ZAPRET_DIR/zapret-latest/lists/ipset-ggc.txt" 2>/dev/null || true)
+    ok "GGC-ipset: ${ggc_n:-0} записей"
+  else
+    warn "GGC-ipset: runtime-список пуст (zapretctl ggc update)"
+  fi
+  if systemctl is-active --quiet zapret-watchdog.timer 2>/dev/null; then ok "watchdog: active"; else warn "watchdog: не active"; fi
 
   if warp_svc_active; then ok "warp-svc: active"; else warn "warp-svc: не запущен"; fi
   if warp_svc_active; then
@@ -320,6 +369,8 @@ cmd_doctor() {
   if [[ -x "$ZAPRET_DIR/nfqws" ]]; then ok "nfqws: $ZAPRET_DIR/nfqws"; else err "nfqws: нет ($ZAPRET_DIR/nfqws)"; fail=1; fi
   if [[ -d "$ZAPRET_DIR/zapret-latest" ]]; then ok "стратегии: $ZAPRET_DIR/zapret-latest"; else err "нет каталога стратегий"; fail=1; fi
   if [[ -f "$ZAPRET_DIR/zapret-latest/$ZAPRET_STRATEGY" ]]; then ok "стратегия найдена: $ZAPRET_STRATEGY"; else err "стратегия не найдена: $ZAPRET_STRATEGY"; fail=1; fi
+  if [[ -f "$ZAPRET_DIR/ggc.sh" && -f "$ZAPRET_DIR/watchdog.sh" ]]; then ok "ggc.sh/watchdog.sh: на месте"; else err "нет engine/ggc.sh или engine/watchdog.sh"; fail=1; fi
+  if curl --version 2>/dev/null | grep -qiE 'HTTP3|ngtcp2|nghttp3'; then ok "curl: HTTP/3 поддержан"; else warn "curl: без HTTP/3 — QUIC-пробы tune будут пропущены"; fi
 
   if [[ "$ZAPRET_INTERFACE" != any ]]; then
     if ip link show "$ZAPRET_INTERFACE" >/dev/null 2>&1; then ok "интерфейс: $ZAPRET_INTERFACE"; else err "интерфейс не существует: $ZAPRET_INTERFACE"; fail=1; fi
@@ -336,12 +387,28 @@ cmd_doctor() {
   if (( fail == 0 )); then ok "базовые проверки пройдены"; else err "есть проблемы (см. выше)"; fi
 }
 
+apply_with_rollback(){
+  save_conf
+  if apply_mode; then
+    case "$MODE" in
+      zapret|warp|warp-proxy) write_last_good || true ;;
+    esac
+    return 0
+  fi
+  warn "применение не удалось — пробую откат на last-good"
+  if restore_last_good; then
+    ok "откат выполнен (strategy=$ZAPRET_STRATEGY, MODE=$MODE)"
+    return 0
+  fi
+  err "откат не удался"
+  return 1
+}
+
 cmd_start() {
   [[ $# -ge 1 ]] && MODE="$1"
   case "$MODE" in zapret|warp|warp-proxy|off) ;; *) die "MODE: zapret|warp|warp-proxy|off" ;; esac
   need_root "$@"
-  save_conf
-  apply_mode
+  apply_with_rollback
 }
 
 cmd_stop() {
@@ -355,8 +422,7 @@ cmd_stop() {
 
 cmd_restart() {
   need_root "$@"
-  save_conf
-  apply_mode
+  apply_with_rollback
 }
 
 cmd_strategy() {
@@ -370,14 +436,28 @@ cmd_strategy() {
     set)
       local s=${2:-}; [[ -n "$s" ]] || die "укажите имя стратегии"
       [[ -f "$ZAPRET_DIR/zapret-latest/$s" ]] || die "стратегия не найдена: $s"
-      ZAPRET_STRATEGY="$s"
       need_root strategy set "$s"
+      local old_strategy="$ZAPRET_STRATEGY" was_active=0
+      zapret_active && was_active=1
+      (( was_active )) && write_last_good
+      ZAPRET_STRATEGY="$s"
       save_conf
       ok "стратегия: $ZAPRET_STRATEGY"
-      if zapret_active; then start_zapret; fi
+      if (( was_active )); then
+        if ! start_zapret; then
+          err "не удалось применить $s — возвращаю $old_strategy"
+          ZAPRET_STRATEGY="$old_strategy"
+          save_conf
+          start_zapret || true
+          return 1
+        fi
+        write_last_good || true
+      fi
       ;;
     auto)
       need_root strategy auto
+      local old_strategy="$ZAPRET_STRATEGY" was_active=0
+      zapret_active && was_active=1
       local candidates=(
         general_alt11.bat general_alt10.bat general_alt12.bat general_alt4.bat
         general_alt8.bat general_fake_tls_auto.bat
@@ -393,18 +473,134 @@ cmd_strategy() {
         yt=$(probe https://www.youtube.com); dc=$(probe https://discord.com)
         if is_up "$yt" && is_up "$dc"; then
           save_conf
+          write_last_good || true
           ok "рабочая стратегия: $s (yt=$yt, dc=$dc)"
           return 0
         fi
         warn "  не подошла (yt=$yt, dc=$dc)"
       done
-      err "рабочая стратегия не найдена"
+      warn "рабочая стратегия не найдена — возвращаю $old_strategy"
+      ZAPRET_STRATEGY="$old_strategy"
+      set_zapret_conf
+      save_conf
+      if (( was_active )); then
+        start_zapret || true
+      else
+        stop_zapret >/dev/null 2>&1 || true
+      fi
       return 1
       ;;
     *)
       msg "использование: zapretctl strategy {list|set NAME|auto}"
       ;;
   esac
+}
+
+cmd_ggc() {
+  local sub=${1:-show}
+  case "$sub" in
+    show|status)
+      bash "$ZAPRET_DIR/ggc.sh" show
+      ;;
+    sync)
+      bash "$ZAPRET_DIR/ggc.sh" sync
+      ok "GGC runtime-список пересобран"
+      ;;
+    update)
+      need_root ggc update
+      bash "$ZAPRET_DIR/ggc.sh" update || die "не удалось обновить GGC-список"
+      if zapret_active; then
+        start_zapret || die "GGC обновлён, но сервис не перезапустился"
+        write_last_good || true
+      fi
+      ;;
+    *) msg "использование: zapretctl ggc {show|sync|update}" ;;
+  esac
+}
+
+# --- watchdog ---------------------------------------------------------------
+watchdog_service_content(){
+  cat <<EOF
+[Unit]
+Description=zapret-linux-manager watchdog
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env bash "$ROOT/engine/watchdog.sh" run
+EOF
+}
+
+watchdog_timer_content(){
+  cat <<EOF
+[Unit]
+Description=zapret-linux-manager watchdog timer
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=60
+AccuracySec=10s
+Unit=zapret-watchdog.service
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+cmd_watchdog() {
+  local sub=${1:-status}
+  case "$sub" in
+    status)
+      if [[ -f "$WATCHDOG_SERVICE_UNIT" && -f "$WATCHDOG_TIMER_UNIT" ]]; then
+        ok "units: $WATCHDOG_SERVICE_UNIT, $WATCHDOG_TIMER_UNIT"
+      else
+        warn "units watchdog не установлены"
+      fi
+      if systemctl is-enabled --quiet zapret-watchdog.timer 2>/dev/null; then ok "timer: enabled"; else warn "timer: disabled"; fi
+      if systemctl is-active --quiet zapret-watchdog.timer 2>/dev/null; then ok "timer: active"; else warn "timer: не active"; fi
+      if [[ -f "$STATE_DIR/last-good.conf" ]]; then
+        msg "  last-good: strategy=$(state_get "$STATE_DIR/last-good.conf" ZAPRET_STRATEGY) MODE=$(state_get "$STATE_DIR/last-good.conf" MODE)"
+      else
+        warn "last-good ещё не сохранён"
+      fi
+      ;;
+    enable)
+      need_root watchdog enable
+      mkdir -p /etc/systemd/system
+      watchdog_service_content >"$WATCHDOG_SERVICE_UNIT"
+      watchdog_timer_content >"$WATCHDOG_TIMER_UNIT"
+      chmod 0644 "$WATCHDOG_SERVICE_UNIT" "$WATCHDOG_TIMER_UNIT"
+      systemctl daemon-reload
+      if systemctl enable --now zapret-watchdog.timer >/dev/null 2>&1; then
+        ok "watchdog включён (проверка каждые 60s)"
+      else
+        err "не удалось включить zapret-watchdog.timer"
+        return 1
+      fi
+      ;;
+    disable)
+      need_root watchdog disable
+      systemctl disable --now zapret-watchdog.timer >/dev/null 2>&1 || true
+      systemctl stop zapret-watchdog.service >/dev/null 2>&1 || true
+      rm -f "$WATCHDOG_SERVICE_UNIT" "$WATCHDOG_TIMER_UNIT"
+      systemctl daemon-reload
+      ok "watchdog выключен"
+      ;;
+    *) msg "использование: zapretctl watchdog {status|enable|disable}" ;;
+  esac
+}
+
+cmd_rollback() {
+  local quiet=0
+  [[ "${1:-}" == "--quiet" ]] && quiet=1
+  need_root rollback "$@"
+  if restore_last_good; then
+    (( quiet )) || ok "откат выполнен: strategy=$ZAPRET_STRATEGY, MODE=$MODE"
+  else
+    (( quiet )) && return 1
+    die "откат не удался (нет last-good или сервис не поднялся)"
+  fi
 }
 
 cmd_warp() {
@@ -548,6 +744,7 @@ cmd_boot() {
       if systemctl is-enabled --quiet zapretctl.service 2>/dev/null; then ok "zapretctl.service: enabled"; else warn "zapretctl.service: не enabled"; fi
       if systemctl is-active --quiet zapretctl.service 2>/dev/null; then ok "zapretctl.service: active"; else warn "zapretctl.service: не active"; fi
       if systemctl is-enabled --quiet "$LEGACY_SERVICE" 2>/dev/null; then warn "старый $LEGACY_SERVICE: enabled (конфликт при автозапуске)"; else ok "старый $LEGACY_SERVICE: отключён"; fi
+      if systemctl is-active --quiet zapret-watchdog.timer 2>/dev/null; then ok "watchdog timer: active"; else warn "watchdog timer: не active"; fi
       ;;
     enable)
       need_root boot enable
@@ -561,6 +758,7 @@ cmd_boot() {
       systemctl restart zapretctl.service >/dev/null 2>&1
       if systemctl is-active --quiet zapretctl.service; then
         ok "автозапуск включён (zapretctl.service → $ZAPRET_SERVICE, MODE=$MODE)"
+        cmd_watchdog enable || warn "watchdog не включился"
       else
         err "zapretctl.service не запустился:"
         journalctl -u zapretctl.service -n 15 --no-pager 2>/dev/null | tail -15
@@ -571,8 +769,11 @@ cmd_boot() {
       need_root boot disable
       systemctl disable --now zapretctl.service >/dev/null 2>&1 || true
       systemctl disable --now warp-proxy-autoconnect.service >/dev/null 2>&1 || true
+      systemctl disable --now zapret-watchdog.timer >/dev/null 2>&1 || true
+      systemctl stop zapret-watchdog.service >/dev/null 2>&1 || true
       systemctl stop "$ZAPRET_SERVICE" >/dev/null 2>&1 || true
-      rm -f "$BOOT_UNIT" "$ENGINE_UNIT" "$WARP_PROXY_UNIT"
+      rm -f "$BOOT_UNIT" "$ENGINE_UNIT" "$WARP_PROXY_UNIT" \
+            "$WATCHDOG_SERVICE_UNIT" "$WATCHDOG_TIMER_UNIT"
       systemctl daemon-reload
       if systemctl list-unit-files "$LEGACY_SERVICE" 2>/dev/null | grep -q "^$LEGACY_SERVICE"; then
         systemctl enable --now "$LEGACY_SERVICE" >/dev/null 2>&1 || true
@@ -751,8 +952,11 @@ zapretctl — zapret + Cloudflare WARP launcher
   stop                      всё выключить
   restart                   применить текущий MODE заново
   strategy list             список стратегий
-  strategy set NAME         выбрать стратегию
+  strategy set NAME         выбрать стратегию (с откатом при ошибке)
   strategy auto             подобрать рабочую стратегию
+  ggc show|sync|update      GGC-ipset: показать/пересобрать/обновить из YouTube
+  rollback                  вернуть последнюю рабочую конфигурацию (last-good)
+  watchdog status|enable|disable  watchdog сервиса (таймер 60s)
   warp status|register|on|proxy|off
   dns status|on|off|test [домен]     DNS-over-TLS (обход подмены DNS)
   boot print|status|enable|disable   автозапуск через systemd
@@ -771,6 +975,9 @@ case "${1:-}" in
   stop)     shift; cmd_stop "$@" ;;
   restart)  cmd_restart ;;
   strategy) shift; cmd_strategy "$@" ;;
+  ggc)      shift; cmd_ggc "$@" ;;
+  rollback) shift; cmd_rollback "$@" ;;
+  watchdog) shift; cmd_watchdog "$@" ;;
   warp)     shift; cmd_warp "$@" ;;
   dns)      shift; cmd_dns "$@" ;;
   boot)     shift; cmd_boot "$@" ;;

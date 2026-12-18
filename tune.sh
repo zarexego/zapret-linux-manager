@@ -31,6 +31,14 @@ LEGACY_SERVICE=zapret_discord_youtube.service
 # shellcheck disable=SC1090
 [[ -f "$CONF" ]] && source "$CONF"
 
+CURL_HTTP3=0
+if curl --version 2>/dev/null | grep -qiE 'HTTP3|ngtcp2|nghttp3'; then CURL_HTTP3=1; fi
+YT_PROBE_VIDEO_ID="${ZAPRET_GGC_VIDEO_ID:-jNQXAC9IVRw}"
+UA_BROWSER='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36'
+STATE_DIR="$ROOT/engine/state"
+TUNE_LOCK="$STATE_DIR/tune.lock"
+GGC_CACHE="$STATE_DIR/yt-probe.url"
+
 if [[ -t 1 ]]; then R=$'\e[31m'; G=$'\e[32m'; Y=$'\e[33m'; B=$'\e[36m'; D=$'\e[2m'; N=$'\e[0m'; else R=; G=; Y=; B=; D=; N=; fi
 msg(){ printf '%s\n' "$*"; }
 ok(){ printf '%s✔%s %s\n' "$G" "$N" "$*"; }
@@ -73,17 +81,35 @@ load_services(){
 # печатает: code|size|time|speed|ok
 probe_one(){
   local i=$1 url="${S_URL[$1]}" proto="${S_PROTO[$1]}"
-  local tmp; tmp=$(mktemp)
-  local extra=()
-  [[ "$proto" == quic ]] && extra+=(--http3)
+  local extra=() tmp; tmp=$(mktemp)
+  local is_sabr=0
+  case "$proto" in
+    quic)
+      if (( CURL_HTTP3 == 0 )); then
+        rm -f "$tmp"; printf '000|0|0|0|0\n'; return
+      fi
+      extra+=(--http3-only)
+      ;;
+    quic_sabr)
+      if (( CURL_HTTP3 == 0 )); then
+        rm -f "$tmp"; printf '000|0|0|0|0\n'; return
+      fi
+      extra+=(--http3-only -H 'Range: bytes=0-65535')
+      is_sabr=1
+      ;;
+  esac
   local out rc code size time speed ok=0
-  out=$(curl -sS -L --connect-timeout 5 --max-time 12 -A 'Mozilla/5.0 (X11; Linux x86_64)' \
+  out=$(curl -sS -L --connect-timeout 5 --max-time 12 -A "$UA_BROWSER" \
         "${extra[@]}" -o "$tmp" \
         -w '%{http_code}|%{size_download}|%{time_total}|%{speed_download}' "$url" 2>/dev/null)
   rc=$?
   IFS='|' read -r code size time speed <<<"${out:-}"
   code=${code:-000}; size=${size:-0}; time=${time:-0}; speed=${speed:-0}
-  if [[ "$rc" -eq 0 || "$code" != 000 ]]; then
+  if (( is_sabr )); then
+    # SABR endpoint may answer 400/403 without a valid player session; any
+    # HTTP response over QUIC proves the GGC path is alive and not DPI-dropped.
+    if [[ "$rc" -eq 0 && "$code" != 000 && "$code" -ge 100 ]]; then ok=1; fi
+  elif [[ "$rc" -eq 0 || "$code" != 000 ]]; then
     if [[ "${S_OKC[$i]}" == any ]]; then
       [[ "$code" != 000 && "$code" -ge 100 ]] && ok=1
     else
@@ -137,6 +163,53 @@ print_probe_table(){
   printf '  %sитог: score=%d, ok=%d/%d, время=%.1fs%s\n' "$D" "$PROBE_SCORE" "$PROBE_OKN" "${#S_ID[@]}" "$PROBE_TIME" "$N"
 }
 
+# --- динамическая проверка GGC через YouTube SABR/QUIC ---------------------
+GGC_PROBE_URL=""
+prepare_ggc_probe(){
+  GGC_PROBE_URL=""
+  (( CURL_HTTP3 == 1 )) || return 0
+  local id has_yt=0
+  for id in "${S_ID[@]}"; do [[ "$id" == yt_main ]] && has_yt=1; done
+  (( has_yt )) || return 0
+  local html url="" cached=""
+  html=$(mktemp)
+  if curl -fsSL --connect-timeout 5 --max-time 20 \
+      -A "$UA_BROWSER" -H 'Accept-Language: en-US,en;q=0.9' \
+      "https://www.youtube.com/watch?v=$YT_PROBE_VIDEO_ID&hl=en" -o "$html" 2>/dev/null; then
+    url=$(grep -o '"serverAbrStreamingUrl":"[^"]*"' "$html" 2>/dev/null | head -n1 | \
+        sed 's/^"serverAbrStreamingUrl":"//; s/"$//; s/\\u0026/\&/g; s/\\u003d/=/g; s/\\u0025/%/g; s/\\\//\//g')
+  fi
+  rm -f "$html"
+  if [[ "$url" =~ ^https://[A-Za-z0-9.-]+\.googlevideo\.com/videoplayback\? ]]; then
+    GGC_PROBE_URL=$url
+    if mkdir -p "$STATE_DIR" 2>/dev/null && printf '%s\n' "$url" >"$GGC_CACHE" 2>/dev/null; then :; fi
+    return 0
+  fi
+  if [[ -s "$GGC_CACHE" ]]; then
+    cached=$(head -n1 "$GGC_CACHE" 2>/dev/null || true)
+    if [[ "$cached" =~ ^https://[A-Za-z0-9.-]+\.googlevideo\.com/videoplayback\? ]]; then
+      GGC_PROBE_URL=$cached
+    fi
+  fi
+}
+
+append_ggc_service(){
+  [[ -n "$GGC_PROBE_URL" ]] || return 0
+  local id has_yt=0
+  for id in "${S_ID[@]}"; do [[ "$id" == yt_main ]] && has_yt=1; done
+  (( has_yt )) || return 0
+  for id in "${S_ID[@]}"; do [[ "$id" == yt_ggc_sabr ]] && return 0; done
+  S_ID+=("yt_ggc_sabr")
+  S_NAME+=("YouTube GGC QUIC (SABR)")
+  S_URL+=("$GGC_PROBE_URL")
+  S_PROTO+=("quic_sabr")
+  S_OKC+=("any")
+  S_MIN+=("0")
+  S_KW+=("")
+  S_W+=("8")
+  S_GRP+=("youtube,default")
+}
+
 # --- стратегии -------------------------------------------------------------
 list_strategies(){
   local d="$ZAPRET_DIR/zapret-latest"
@@ -156,8 +229,52 @@ list_strategies(){
   done < <(cd "$d" && ls -1 *.bat 2>/dev/null)
 }
 
+# --- lock / состояние -------------------------------------------------------
+LOCK_HELD=0
+tune_lock_acquire(){
+  mkdir -p "$STATE_DIR"
+  if [[ -f "$TUNE_LOCK" ]]; then
+    local old; old=$(cat "$TUNE_LOCK" 2>/dev/null || true)
+    if [[ "$old" =~ ^[0-9]+$ ]] && kill -0 "$old" 2>/dev/null; then
+      die "tune уже выполняется (pid $old); watchdog приостановлен"
+    fi
+    rm -f "$TUNE_LOCK"
+  fi
+  if ( set -o noclobber; printf '%s\n' "$$" >"$TUNE_LOCK" ) 2>/dev/null; then
+    LOCK_HELD=1
+    return 0
+  fi
+  die "не удалось захватить lock: $TUNE_LOCK"
+}
+tune_lock_release(){
+  if [[ "$LOCK_HELD" == 1 ]]; then
+    rm -f "$TUNE_LOCK"
+    LOCK_HELD=0
+  fi
+}
+
+service_up(){
+  systemctl is-active --quiet "$ZAPRET_SERVICE" 2>/dev/null && pgrep -x nfqws >/dev/null 2>&1
+}
+
+tune_save_last_good(){
+  mkdir -p "$STATE_DIR"
+  local mode strat iface wmode
+  mode=$(awk -F= '$1=="MODE"{v=substr($0,index($0,"=")+1); gsub(/^[ \t"]+|[ \t"]+$/,"",v); print v; exit}' "$CONF" 2>/dev/null)
+  strat=$(awk -F= '$1=="ZAPRET_STRATEGY"{v=substr($0,index($0,"=")+1); gsub(/^[ \t"]+|[ \t"]+$/,"",v); print v; exit}' "$CONF" 2>/dev/null)
+  iface=$(awk -F= '$1=="ZAPRET_INTERFACE"{v=substr($0,index($0,"=")+1); gsub(/^[ \t"]+|[ \t"]+$/,"",v); print v; exit}' "$CONF" 2>/dev/null)
+  wmode=$(awk -F= '$1=="WARP_MODE"{v=substr($0,index($0,"=")+1); gsub(/^[ \t"]+|[ \t"]+$/,"",v); print v; exit}' "$CONF" 2>/dev/null)
+  [[ -n "$mode" ]] || mode=zapret
+  [[ -n "$strat" ]] || strat=general_alt11.bat
+  [[ -n "$iface" ]] || iface=any
+  [[ -n "$wmode" ]] || wmode=proxy
+  printf 'MODE=%s\nZAPRET_STRATEGY=%s\nZAPRET_INTERFACE=%s\nWARP_MODE=%s\n' \
+    "$mode" "$strat" "$iface" "$wmode" >"$STATE_DIR/last-good.conf" 2>/dev/null || true
+}
+
 # --- очистка тестового движка ---------------------------------------------
 TESTING=0; RESTORE_START=no; RUN_PID=""; CLEANED=0
+APPLIED=0; PREV_SAVED=0; PREV_ENV=""; PREV_CONF=""
 cleanup(){
   [[ "$CLEANED" == 1 ]] && return
   CLEANED=1
@@ -171,13 +288,33 @@ cleanup(){
   fi
   if [[ "$RESTORE_START" == yes ]]; then
     systemctl start "$ZAPRET_SERVICE" >/dev/null 2>&1 || true
+    sleep 2
+    if [[ "$APPLIED" == 1 && "$PREV_SAVED" == 1 ]] && ! service_up; then
+      warn "стратегия не поднялась — откат на предыдущую конфигурацию"
+      [[ -s "$PREV_ENV" ]] && cp -f "$PREV_ENV" "$ZAPRET_DIR/conf.env"
+      [[ -s "$PREV_CONF" ]] && cp -f "$PREV_CONF" "$CONF"
+      systemctl restart "$ZAPRET_SERVICE" >/dev/null 2>&1 || true
+      sleep 2
+      if service_up; then warn "откат выполнен"; else err "откат не поднялся"; fi
+    elif service_up; then
+      tune_save_last_good
+    fi
   fi
+  [[ -n "${PREV_ENV:-}" ]] && rm -f "$PREV_ENV"
+  [[ -n "${PREV_CONF:-}" ]] && rm -f "$PREV_CONF"
+  tune_lock_release
 }
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT TERM
 
 apply_strategy(){
   local s=$1
+  if [[ "$PREV_SAVED" == 0 ]]; then
+    PREV_ENV=$(mktemp); PREV_CONF=$(mktemp)
+    cp -f "$ZAPRET_DIR/conf.env" "$PREV_ENV" 2>/dev/null || true
+    cp -f "$CONF" "$PREV_CONF" 2>/dev/null || true
+    PREV_SAVED=1
+  fi
   cat >"$ZAPRET_DIR/conf.env" <<EOF
 interface=$ZAPRET_INTERFACE
 gamefiltertcp=false
@@ -186,6 +323,7 @@ strategy=$s
 firewall_backend=auto
 EOF
   sed -i "s|^ZAPRET_STRATEGY=.*|ZAPRET_STRATEGY=$s|" "$CONF" 2>/dev/null || true
+  APPLIED=1
 }
 
 # --- действия --------------------------------------------------------------
@@ -202,6 +340,11 @@ cmd_list(){
 
 cmd_probe(){
   load_services "$PROFILE"
+  prepare_ggc_probe
+  append_ggc_service
+  if (( CURL_HTTP3 == 0 )); then
+    warn "curl без HTTP/3 — QUIC-пробы (yt_quic, yt_ggc_sabr) пропущены"
+  fi
   hdr "Проверка текущей сети (профиль: $PROFILE)"
   probe_all
   print_probe_table
@@ -210,7 +353,13 @@ cmd_probe(){
 cmd_run(){
   need_root
   [[ -f "$ENGINE_UNIT" ]] || die "нет $ENGINE_UNIT — сначала миграция: sudo ./zapretctl boot enable"
+  tune_lock_acquire
   load_services "$PROFILE"
+  prepare_ggc_probe
+  append_ggc_service
+  if (( CURL_HTTP3 == 0 )); then
+    warn "curl без HTTP/3 — QUIC/GGC-пробы пропущены"
+  fi
 
   local -a strategies=()
   if [[ -n "$STRATEGIES_ARG" ]]; then
@@ -359,6 +508,12 @@ tune.sh — подбор стратегий zapret по каталогу сер�
   --apply            применить лучшую стратегию и перезапустить сервис
 
 Каталог сервисов: $SERVICES_FILE   Результаты: $RESULTS_DIR/
+
+QUIC/GGC-пробы идут через curl --http3-only; для YouTube добавляется проба
+yt_ggc_sabr по serverAbrStreamingUrl (кэш: $GGC_CACHE, переменная
+ZAPRET_GGC_VIDEO_ID). На время run берётся $TUNE_LOCK; при неудачном --apply
+предыдущие conf.env/config восстанавливаются, успешный запуск обновляет
+$STATE_DIR/last-good.conf.
 EOF
 }
 

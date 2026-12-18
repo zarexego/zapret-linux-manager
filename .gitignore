@@ -7,3 +7,6 @@
 *.log
 /engine/conf.env
 /engine/zapret-latest/.service/
+/engine/zapret-latest/lists/ipset-ggc.txt
+/engine/user-lists/ipset-ggc-auto.txt
+/engine/state/

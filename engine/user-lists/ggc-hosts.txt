@@ -1,0 +1,2 @@
+# Дополнительные GGC-хосты для `zapretctl ggc update` (по одному на строку).
+# Пример: rr1---sn-xxxx.googlevideo.com

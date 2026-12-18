@@ -21,15 +21,17 @@ fi
 command -v resolvectl >/dev/null 2>&1 || echo "! resolvectl не найден — DoT (zapretctl dns) будет недоступен"
 command -v warp-cli  >/dev/null 2>&1 || echo "! warp-cli не найден — режимы WARP опциональны и будут недоступны"
 
-for f in zapretctl tune.sh engine/nfqws engine/service.sh \
-         engine/zapret-latest/lists/ipset-all.txt engine/user-lists/list-general-user.txt; do
+for f in zapretctl tune.sh engine/nfqws engine/service.sh engine/ggc.sh engine/watchdog.sh \
+         engine/zapret-latest/lists/ipset-all.txt engine/user-lists/list-general-user.txt \
+         engine/user-lists/ipset-ggc-user.txt; do
   if [[ ! -e "$ROOT/$f" ]]; then
     echo "Повреждён релиз: нет $f" >&2
     exit 1
   fi
 done
 
-chmod +x "$ROOT/zapretctl" "$ROOT/tune.sh" "$ROOT/engine/nfqws" "$ROOT/engine/service.sh"
+chmod +x "$ROOT/zapretctl" "$ROOT/tune.sh" "$ROOT/engine/nfqws" "$ROOT/engine/service.sh" \
+         "$ROOT/engine/ggc.sh" "$ROOT/engine/watchdog.sh"
 if [[ ! -f "$ROOT/config" ]]; then
   cp -a "$ROOT/config.example" "$ROOT/config"
   echo "создан config из config.example"

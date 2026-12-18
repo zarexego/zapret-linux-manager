@@ -1,6 +1,6 @@
 # Каталог сервисов для подбора стратегий.
 # Формат: id|name|url|proto|ok_codes|min_bytes|keyword|weight|groups
-#   proto     : tcp | quic
+#   proto     : tcp | quic | quic_sabr (SABR probe is added dynamically for YouTube)
 #   ok_codes  : "any" (любой HTTP-ответ через DPI) или коды через запятую (200,204)
 #   min_bytes : минимальный размер тела (0 = не проверять)
 #   keyword   : подстрока в теле (пусто = не проверять)

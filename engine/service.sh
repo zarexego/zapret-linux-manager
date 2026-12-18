@@ -10,6 +10,7 @@ NFQWS_PATH="$BASE_DIR/nfqws"
 REPO_DIR="$BASE_DIR/zapret-latest"
 CUSTOM_STRATEGIES_DIR="$BASE_DIR/custom-strategies"
 USER_LISTS_DIR="$BASE_DIR/user-lists"
+GGC_SCRIPT="$BASE_DIR/ggc.sh"
 
 NFT_TABLE="zapretunix"
 NFT_CHAIN="post"
@@ -120,6 +121,9 @@ sync_user_lists() {
     dst="$REPO_DIR/lists/$f"
     [[ -f "$src" ]] && cp -f -- "$src" "$dst"
   done
+  if [[ -f "$GGC_SCRIPT" ]]; then
+    bash "$GGC_SCRIPT" sync >/dev/null 2>&1 || true
+  fi
 }
 
 # Replace %GameFilter% placeholders like the original wrapper did.
@@ -220,7 +224,8 @@ parse_strategy_file() {
   local file=$1 content rule_part sentinel="__ZAPRET_END__"
   local -a tokens=()
   local -a group=()
-  local tok i
+  local tok i inject_ggc=0
+  [[ -s "$REPO_DIR/lists/ipset-ggc.txt" ]] && inject_ggc=1
 
   TCP_PORTS=""
   UDP_PORTS=""
@@ -267,6 +272,9 @@ parse_strategy_file() {
       fi
     else
       group+=("$tok")
+      if (( inject_ggc )) && [[ "$tok" == "--ipset=lists/ipset-all.txt" ]]; then
+        group+=("--ipset=lists/ipset-ggc.txt")
+      fi
     fi
   done
 
@@ -347,9 +355,9 @@ start_nfqws() {
 
 run_zapret() {
   local path
+  sync_user_lists
   path=$(strategy_path "$STRATEGY") || exit 1
   parse_strategy_file "$path"
-  sync_user_lists
   log "стратегия: $STRATEGY, интерфейс: $INTERFACE"
   firewall_setup
   if ! start_nfqws; then
