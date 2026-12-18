@@ -10,7 +10,7 @@
 Arch Linux • systemd • NetworkManager + systemd-resolved
 
 [![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v0.1.0-blue?style=for-the-badge)](../../releases)
+[![Release](https://img.shields.io/badge/Release-v1.1.0-blue?style=for-the-badge)](../../releases)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%2F%20systemd-important?style=for-the-badge&logo=linux&logoColor=white)](../../)
 [![Stars](https://img.shields.io/github/stars/zarexego/zapret-linux-manager?style=social)](https://github.com/zarexego/zapret-linux-manager/stargazers)
 [![Forks](https://img.shields.io/github/forks/zarexego/zapret-linux-manager?style=social)](https://github.com/zarexego/zapret-linux-manager/network/members)
@@ -21,7 +21,7 @@ Arch Linux • systemd • NetworkManager + systemd-resolved
 
 <div align="center">
 
-[Быстрый старт](#быстрый-старт) • [Возможности](#возможности) • [Использование](#использование) • [Конфиг](#конфиг) • [Подбор стратегий](#подбор-стратегий-tune) • [DNS и DoT](#dns-и-dot) • [YouTube и QUIC](#youtube-и-quic) • [WARP](#warp) • [Автозагрузка](#автозагрузка) • [Поддержка](#поддержка-и-помощь)
+[Быстрый старт](#быстрый-старт) • [Возможности](#возможности) • [Использование](#использование) • [Конфиг](#конфиг) • [Подбор стратегий](#подбор-стратегий-tune) • [GGC-ipset](#ggc-ipset-для-youtube-quic) • [DNS и DoT](#dns-и-dot) • [YouTube и QUIC](#youtube-и-quic) • [Watchdog и откат](#watchdog-и-откат-last-good) • [WARP](#warp) • [Автозагрузка](#автозагрузка) • [Поддержка](#поддержка-и-помощь)
 
 </div>
 

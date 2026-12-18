@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.1.0 — 2026-12-18
 
 - Лицензионная чистота: `engine/service.sh` переписан с нуля под MIT и больше
   не использует стороннюю Linux-обёртку; удалены `engine/src/` и
@@ -42,7 +42,8 @@
 - Проверено: `bash -n`, парсинг всех стратегий с инъекцией GGC, mock-тесты
   service/cleanup, watchdog (восстановление, сетевой страйк, лимит 3/час,
   откат), `zapretctl` (rollback при сбое warp-proxy/strategy, ggc update),
-  tune `--apply` (успех/откат). Live-применение и push — за пользователем.
+  tune `--apply` (успех/откат). Live-применение проверено: `nfqws` с 2
+  `--ipset=lists/ipset-ggc.txt`, watchdog active, `last-good` сохранён.
 
 ### Известные ограничения
 
