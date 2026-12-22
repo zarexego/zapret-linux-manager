@@ -23,15 +23,15 @@ service_youtube_run() {
     probe_add_check "youtube_html" fail "http=${P_CODE} size=${P_SIZE} rc=${P_RC}"
   fi
 
-  vid=$(grep -oE 'googlevideo\.com(\\?/)videoplayback[^"[:space:]]*' "$html" 2>/dev/null | head -n1 || true)
+  vid=$(grep -oE '(https:(\\?/){2})?[A-Za-z0-9.-]+\.googlevideo\.com(\\?/)videoplayback[^"[:space:]]*' "$html" 2>/dev/null | head -n1 || true)
   if [[ -n "$vid" ]]; then
-    vid="https://$vid"
     vid=$(printf '%s' "$vid" | sed -e 's#\\u0026#\&#g' -e 's#\\/#/#g' -e 's#\\u003d#=#g')
+    if [[ "$vid" != https://* && "$vid" != http://* ]]; then vid="https://$vid"; fi
     ggc_tested=1
     ggc_body=$(mktemp)
     res=$(probe_http_to_file "$vid" "$ggc_body" -r 0-2047)
     probe_res_fields "$res"
-    if probe_http_ok && [[ "$P_CODE" == 2* ]]; then
+    if [[ "$P_RC" == 0 && "$P_CODE" =~ ^[234][0-9][0-9]$ ]]; then
       ggc_tcp_ok=1
       probe_add_check "ggc_tcp" ok "http=${P_CODE} size=${P_SIZE} time=${P_TIME}s ip=${P_IP}"
     else
@@ -41,7 +41,7 @@ service_youtube_run() {
       ggc_quic_tested=1
       res=$(probe_quic_to_file "$vid" "$ggc_body" -r 0-2047)
       probe_res_fields "$res"
-      if probe_http_ok && [[ "$P_CODE" == 2* ]]; then
+      if [[ "$P_RC" == 0 && "$P_CODE" =~ ^[234][0-9][0-9]$ ]]; then
         ggc_quic_ok=1
         probe_add_check "ggc_quic" ok "http=${P_CODE} time=${P_TIME}s ip=${P_IP}"
       else
@@ -86,7 +86,7 @@ service_youtube_run() {
     if [[ -n "$vid" ]]; then
       res=$(probe_warp_http_to_file "$vid" "$qbody" -r 0-2047)
       probe_res_fields "$res"
-      if probe_http_ok && [[ "$P_CODE" == 2* ]]; then
+      if [[ "$P_RC" == 0 && "$P_CODE" =~ ^[234][0-9][0-9]$ ]]; then
         warp_ggc_ok=1
         probe_add_check "warp_ggc" ok "http=${P_CODE} time=${P_TIME}s ip=${P_IP}"
       else

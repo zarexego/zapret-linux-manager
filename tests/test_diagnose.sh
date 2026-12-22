@@ -36,7 +36,7 @@ mode=$(cat "$MOCK/curl.mode" 2>/dev/null || echo ok)
 if [[ "$url" == *cloudflare-dns.com/dns-query* ]]; then
   data=203.0.113.10
   case "$url" in
-    *name=www.youtube.com*) data=142.250.1.1 ;;
+    *name=www.youtube.com*) data=142.250.1.1; [[ "$mode" == dns_mismatch ]] && data=142.250.1.2 ;;
     *name=www.instagram.com*) data=157.240.1.1 ;;
     *name=steamcommunity.com*) data=23.1.1.1 ;;
   esac
@@ -74,6 +74,7 @@ case "$url" in
     esac
     ;;
   *googlevideo.com/videoplayback*)
+    if [[ "$url" != https://rr1---sn-test.googlevideo.com/videoplayback* ]]; then fail_emit; fi
     if [[ "$route" == warp ]]; then emit 206 1024 10.10.0.2 "video"; fi
     case "$mode" in
       badggc) fail_emit ;;
@@ -297,6 +298,11 @@ assert_file_line "$conf" "WARP_MODE=proxy" "route apply auto: WARP_MODE"
 assert_file_line "$repo/engine/state/last-good.conf" "MODE=warp-proxy" "route apply auto: last-good"
 pass "route apply --profile auto применяет warp-proxy и обновляет last-good"
 
+run_ctl route plan --profile auto --service youtube
+assert_eq "$rc" "0" "route plan auto после применения: код возврата"
+assert_contains "$out" "изменения не требуются" "route plan auto после применения: noop"
+pass "route plan auto не предлагает повторно применять уже активный профиль"
+
 printf 'steam_cdn\n' >"$mock/curl.mode"
 run_ctl diagnose steam --json
 assert_eq "$rc" "2" "diagnose steam CDN: код возврата"
@@ -314,6 +320,13 @@ assert_json "$out"
 assert_contains "$out" '"verdict": "DNS_POISON"' "diagnose dns poison: вердикт"
 assert_contains "$out" '"action": "dns_on"' "diagnose dns poison: рекомендация"
 pass "diagnose dns обнаруживает подмену IP и рекомендует DoT/DoH"
+
+printf 'dns_mismatch\n' >"$mock/curl.mode"
+run_ctl diagnose dns --json
+assert_eq "$rc" "0" "diagnose dns mismatch: код возврата"
+assert_contains "$out" '"verdict": "OK"' "diagnose dns mismatch: не считает балансировку подменой"
+assert_contains "$out" '"status":"warn"' "diagnose dns mismatch: предупреждение о расхождении"
+pass "diagnose dns не путает разные публичные A-записи с подменой DNS"
 
 printf 'no_ggc\n' >"$mock/curl.mode"
 run_ctl diagnose youtube --no-warp

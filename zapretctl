@@ -713,7 +713,9 @@ cmd_diagnose() {
   f="$ROOT/engine/services.d/$svc.sh"
   [[ -f "$f" ]] || die "diagnose: нет описания сервиса: $f"
   probe_reset
+  # shellcheck disable=SC2034
   PROBE_SERVICE=$svc
+  # shellcheck disable=SC2034
   if (( nowarp )); then PROBE_WARP_ENABLED=0; else PROBE_WARP_ENABLED=1; fi
   # shellcheck source=/dev/null
   source "$f"
@@ -825,6 +827,13 @@ route_resolve_plan() {
           ROUTE_ERROR="route auto: рекомендация '${action:-unknown}' не поддерживается; соберите report и проверьте вручную"
           return 1 ;;
       esac
+      if [[ "$ROUTE_TARGET" == zapret && "$MODE" == zapret && "$WARP_MODE" == proxy ]] && zapret_active; then
+        ROUTE_TARGET=noop
+        ROUTE_REASON="$ROUTE_REASON (профиль zapret уже активен)"
+      elif [[ "$ROUTE_TARGET" == warp-proxy && "$MODE" == warp-proxy && "$WARP_MODE" == proxy ]] && zapret_active && warp_connected; then
+        ROUTE_TARGET=noop
+        ROUTE_REASON="$ROUTE_REASON (профиль warp-proxy уже активен)"
+      fi
       ;;
     *)
       ROUTE_ERROR="route: неизвестный профиль: $profile (auto|direct|zapret|warp-proxy|warp)"

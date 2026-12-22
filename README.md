@@ -10,7 +10,7 @@
 Arch Linux • systemd • NetworkManager + systemd-resolved
 
 [![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v1.3.0-blue?style=for-the-badge)](../../releases)
+[![Release](https://img.shields.io/badge/Release-v1.3.1-blue?style=for-the-badge)](../../releases)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%2F%20systemd-important?style=for-the-badge&logo=linux&logoColor=white)](../../)
 [![Stars](https://img.shields.io/github/stars/zarexego/zapret-linux-manager?style=social)](https://github.com/zarexego/zapret-linux-manager/stargazers)
 [![Forks](https://img.shields.io/github/forks/zarexego/zapret-linux-manager?style=social)](https://github.com/zarexego/zapret-linux-manager/network/members)
@@ -440,7 +440,7 @@ journalctl -u zapret-watchdog.service -n 50 --no-pager
 make check                 # bash -n + ShellCheck (нужен пакет shellcheck)
 make test                  # sandbox-тесты; локально использует unshare -r -m, в CI — root
 make package               # dist/zapret-linux-manager-<версия>.tar.gz + .sha256
-VERSION=v1.3.0 make package
+VERSION=v1.3.1 make package
 ```
 
 - `tests/` покрывает GGC (`sync`/`update`/fallback), парсинг всех стратегий и Game Filter, `tune --apply` (успех/откат), watchdog (сеть 1/2, восстановление, откат, лимит 3/час), `zapretctl` (Game Filter, last-good, откат стратегии, `ggc update`), а также `diagnose`/`advise`/`route`/`report` на фикстурах без сети (плохой GGC, CDN-блок Steam, DNS-подмена, UNKNOWN, откат `route apply`, санитизация отчёта). Подробнее — `tests/run.sh`.

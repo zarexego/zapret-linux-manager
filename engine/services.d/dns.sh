@@ -15,8 +15,8 @@ service_dns_run() {
     PROBE_PATH_CURRENT=fail
     probe_finish DNS_POISON medium dns_on "системный резолвер не вернул IPv4; включите DoT/DoH"
   elif (( PROBE_DNS_MISMATCH )); then
-    PROBE_PATH_CURRENT=fail
-    probe_finish DNS_POISON medium dns_on "ответы системного DNS и DoH расходятся; проверьте DoT/DoH"
+    PROBE_PATH_CURRENT=ok
+    probe_finish OK medium none "ответы DNS и DoH отличаются (возможна CDN-балансировка), явной подмены нет"
   else
     PROBE_PATH_CURRENT=ok
     probe_finish OK high none "системный DNS и DoH дают согласованные IPv4"

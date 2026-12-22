@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.3.1 — 2026-12-22
+
+### Исправления после live smoke-test
+
+- YouTube/GGC: исправлено извлечение `serverAbrStreamingUrl` — сохраняется полный
+  поддомен `*.googlevideo.com` (раньше получался `https://googlevideo.com/...`,
+  что давало ложную TLS-ошибку `curl rc=60`). GGC-пробы считают узел доступным
+  при HTTP `2xx/3xx/4xx` с успешным соединением, поэтому QUIC-ответ `403`
+  трактуется как рабочий QUIC-путь, а не как блокировка.
+- DNS: расхождение системного резолвера и DoH для разных публичных A-записей
+  теперь только `warn` (CDN-балансировка), а не `DNS_POISON`; вердикт
+  `DNS_POISON` остаётся для подмены на `DNS_BLOCKED_IP` или отсутствия ответа.
+- `route plan --profile auto` не предлагает повторное применение, если целевой
+  профиль (`zapret` или `warp-proxy`) уже активен.
+- Тесты: фикстура проверяет полный поддомен GGC и сценарий DNS mismatch;
+  `make check`, `make test` и live-прогон `diagnose`/`advise`/`route plan`/`report`
+  пройдены.
+
+
 ## v1.3.0 — 2026-12-22
 
 ### Service Doctor и Smart Route
