@@ -1,5 +1,42 @@
 # Changelog
 
+## v1.3.0 — 2026-12-22
+
+### Service Doctor и Smart Route
+
+- Добавлен общий probe-слой `engine/probe.sh`: DNS system vs DoH, HTTP/HTTPS
+  через `curl`, TCP-range, QUIC (`curl --http3-only`), WARP SOCKS5, единый
+  JSON (`schema: 1`) и сохранение состояния в `engine/state/diagnose-*.json/.env`.
+- Добавлены сервисы `engine/services.d/youtube.sh`, `steam.sh`, `dns.sh`:
+  - YouTube: HTML, `googlevideo` range, GGC TCP/QUIC, WARP-путь → `BAD_GGC`,
+    `QUIC_BLOCK`, `TCP_DPI`, `WARP_OK`, `DNS_POISON`, `UNKNOWN`;
+  - Steam: HTML мастерской, Web API, Akamai CDN, WARP-путь → `CDN_BLOCK`;
+  - DNS: `www.youtube.com`/`www.instagram.com`, сравнение с DoH → `DNS_POISON`.
+- Новые команды `zapretctl diagnose <youtube|steam|dns> [--json] [--no-warp]`,
+  `advise [--json] [service]`, `route status|plan|apply`, `report`.
+  `diagnose`/`advise` не требуют root; коды `diagnose` — `0/1/2/3`.
+- `route plan --profile auto` читает последнюю диагностику и не меняет систему;
+  `route apply` требует подтверждение (или `--yes`), поддерживает профили
+  `auto|direct|zapret|warp-proxy|warp` и DoT для `dns_on`, при ошибке
+  откатывается на `last-good` и возвращает ошибку.
+- `engine/report.sh` собирает `tar.gz` с версией/ОС/санитизированным конфигом,
+  состоянием и диагностикой; вырезает публичные IP, MAC, токены, cookies,
+  query-параметры и userinfo; поддерживает `--no-logs` и не перезаписывает файл.
+- `apply_with_rollback` получил флаг `APPLY_ROLLED_BACK`, чтобы `route apply`
+  отличал успешное применение от отката.
+
+### Тесты, сборка и документация
+
+- Добавлен `tests/test_diagnose.sh` (fixture-моки без сети): плохой GGC,
+  Steam CDN-блок, DNS-подмена, UNKNOWN, JSON-схема, `advise`, plan без
+  изменений, non-TTY без `--yes`, откат и успех `route apply`, санитизация
+  `report` и отказ перезаписывать архив.
+- `Makefile`/`install.sh`/`scripts/package.sh` включают новые файлы;
+  `make check` (bash -n + ShellCheck) и `make test` проходят.
+- README: раздел «Диагностика и маршрут», новые команды и ограничения;
+  `ROADMAP.md`: проект переведён на текущую версию v1.3.0.
+
+
 ## v1.2.0 — 2026-12-22
 
 ### Game Filter (Flowseal)

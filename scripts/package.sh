@@ -33,7 +33,7 @@ tar -C "$STAGE" --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
 
 listing="$STAGE/listing.txt"
 tar -tzf "$OUT/$NAME.tar.gz" >"$listing"
-for f in zapretctl tune.sh install.sh engine/nfqws engine/service.sh README.md LICENSE; do
+for f in zapretctl tune.sh install.sh engine/nfqws engine/service.sh engine/probe.sh engine/report.sh engine/services.d/youtube.sh engine/services.d/steam.sh engine/services.d/dns.sh README.md LICENSE; do
   grep -qxF "$NAME/$f" "$listing" || { echo "package: нет $f" >&2; exit 1; }
 done
 if grep -qE "^$NAME/(config$|results/|engine/state/|engine/conf\.env$|engine/user-lists/ipset-ggc-auto\.txt$|engine/zapret-latest/lists/ipset-ggc\.txt$)" "$listing"; then

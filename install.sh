@@ -22,6 +22,8 @@ command -v resolvectl >/dev/null 2>&1 || echo "! resolvectl не найден �
 command -v warp-cli  >/dev/null 2>&1 || echo "! warp-cli не найден — режимы WARP опциональны и будут недоступны"
 
 for f in zapretctl tune.sh engine/nfqws engine/service.sh engine/ggc.sh engine/watchdog.sh \
+         engine/probe.sh engine/report.sh engine/services.d/youtube.sh \
+         engine/services.d/steam.sh engine/services.d/dns.sh \
          engine/zapret-latest/lists/ipset-all.txt engine/user-lists/list-general-user.txt \
          engine/user-lists/ipset-ggc-user.txt; do
   if [[ ! -e "$ROOT/$f" ]]; then

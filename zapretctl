@@ -19,6 +19,12 @@ set -uo pipefail
 ORIG_ARGS=("$@")
 ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 CONF="${ZAPRETCTL_CONF:-$ROOT/config}"
+APPLY_ROLLED_BACK=0
+
+# shellcheck source=engine/probe.sh
+source "$ROOT/engine/probe.sh"
+# shellcheck source=engine/report.sh
+source "$ROOT/engine/report.sh"
 
 # --- значения по умолчанию -------------------------------------------------
 MODE=zapret
@@ -416,6 +422,7 @@ cmd_doctor() {
 }
 
 apply_with_rollback(){
+  APPLY_ROLLED_BACK=0
   save_conf
   if apply_mode; then
     case "$MODE" in
@@ -425,6 +432,7 @@ apply_with_rollback(){
   fi
   warn "применение не удалось — пробую откат на last-good"
   if restore_last_good; then
+    APPLY_ROLLED_BACK=1
     ok "откат выполнен (strategy=$ZAPRET_STRATEGY, MODE=$MODE)"
     return 0
   fi
@@ -668,6 +676,287 @@ cmd_watchdog() {
       ok "watchdog выключен"
       ;;
     *) msg "использование: zapretctl watchdog {status|enable|disable}" ;;
+  esac
+}
+
+# --- диагностика, рекомендации и маршрут --------------------------------
+diag_state_get() {
+  local file=$1 key=$2
+  [[ -f "$file" ]] || return 1
+  awk -v k="$key" 'index($0,k"=")==1 {v=substr($0,length(k)+2); line=v; got=1} END {if(got) print line}' "$file"
+}
+
+diag_state_file() {
+  local svc=${1:-} f
+  if [[ -n "$svc" ]]; then
+    case "$svc" in youtube|steam|dns) ;; *) return 1 ;; esac
+    f="$STATE_DIR/diagnose-$svc.env"
+  else
+    f="$STATE_DIR/diagnose-latest.env"
+  fi
+  [[ -f "$f" ]] || return 1
+  printf '%s\n' "$f"
+}
+
+cmd_diagnose() {
+  local svc="" json=0 nowarp=0 arg f
+  while [[ $# -gt 0 ]]; do
+    arg=$1
+    case "$arg" in
+      youtube|steam|dns) svc=$arg; shift ;;
+      --json) json=1; shift ;;
+      --no-warp) nowarp=1; shift ;;
+      *) die "diagnose: неизвестный аргумент: $arg" ;;
+    esac
+  done
+  [[ -n "$svc" ]] || die "использование: zapretctl diagnose <youtube|steam|dns> [--json] [--no-warp]"
+  f="$ROOT/engine/services.d/$svc.sh"
+  [[ -f "$f" ]] || die "diagnose: нет описания сервиса: $f"
+  probe_reset
+  PROBE_SERVICE=$svc
+  if (( nowarp )); then PROBE_WARP_ENABLED=0; else PROBE_WARP_ENABLED=1; fi
+  # shellcheck source=/dev/null
+  source "$f"
+  "service_${svc}_run"
+  probe_save_state "$STATE_DIR"
+  if (( json )); then
+    probe_emit_json
+  else
+    probe_emit_human
+  fi
+  probe_verdict_exit
+}
+
+cmd_advise() {
+  local json=0 svc="" arg f service verdict confidence action reason
+  while [[ $# -gt 0 ]]; do
+    arg=$1
+    case "$arg" in
+      --json) json=1; shift ;;
+      youtube|steam|dns) svc=$arg; shift ;;
+      *) die "advise: неизвестный аргумент: $arg" ;;
+    esac
+  done
+  f=$(diag_state_file "$svc") || die "advise: нет диагностики${svc:+ для $svc}; сначала выполните: zapretctl diagnose ${svc:-youtube}"
+  service=$(diag_state_get "$f" SERVICE)
+  verdict=$(diag_state_get "$f" VERDICT)
+  confidence=$(diag_state_get "$f" CONFIDENCE)
+  action=$(diag_state_get "$f" ACTION)
+  reason=$(diag_state_get "$f" REASON)
+  if (( json )); then
+    printf '{\n'
+    printf '  "schema": 1,\n'
+    printf '  "service": "%s",\n' "$(json_escape "$service")"
+    printf '  "verdict": "%s",\n' "$(json_escape "$verdict")"
+    printf '  "confidence": "%s",\n' "$(json_escape "$confidence")"
+    printf '  "recommendation": {\n'
+    printf '    "action": "%s",\n' "$(json_escape "$action")"
+    printf '    "reason": "%s"\n' "$(json_escape "$reason")"
+    printf '  }\n'
+    printf '}\n'
+  else
+    hdr "advise"
+    msg "  сервис: ${service:-unknown}"
+    msg "  вердикт: ${verdict:-UNKNOWN} (confidence=${confidence:-low})"
+    msg "  рекомендация: ${action:-unknown} — ${reason:-нет данных}"
+    msg "  применить: zapretctl route plan --profile auto${service:+ --service $service}"
+  fi
+}
+
+ROUTE_PROFILE=""
+ROUTE_SERVICE=""
+ROUTE_VERDICT=""
+ROUTE_ACTION=""
+ROUTE_TARGET=""
+ROUTE_MODE=""
+ROUTE_WARP_MODE=""
+ROUTE_REASON=""
+ROUTE_ERROR=""
+
+route_resolve_plan() {
+  local profile=$1 svc=${2:-} f action
+  ROUTE_PROFILE=$profile
+  ROUTE_SERVICE=$svc
+  ROUTE_VERDICT=""
+  ROUTE_ACTION=""
+  ROUTE_TARGET=""
+  ROUTE_MODE=$MODE
+  ROUTE_WARP_MODE=$WARP_MODE
+  ROUTE_REASON=""
+  ROUTE_ERROR=""
+  case "$profile" in
+    direct)
+      ROUTE_TARGET=direct; ROUTE_MODE=off; ROUTE_WARP_MODE=proxy
+      ROUTE_REASON="выключить zapret/WARP и вернуться в прямой режим"
+      ;;
+    zapret)
+      ROUTE_TARGET=zapret; ROUTE_MODE=zapret; ROUTE_WARP_MODE=proxy
+      ROUTE_REASON="включить zapret с текущей стратегией"
+      ;;
+    warp-proxy)
+      ROUTE_TARGET=warp-proxy; ROUTE_MODE=warp-proxy; ROUTE_WARP_MODE=proxy
+      ROUTE_REASON="включить zapret и SOCKS5 WARP proxy"
+      ;;
+    warp)
+      ROUTE_TARGET=warp; ROUTE_MODE=warp; ROUTE_WARP_MODE=warp
+      ROUTE_REASON="включить полный туннель WARP"
+      ;;
+    auto)
+      f=$(diag_state_file "$svc") || {
+        ROUTE_ERROR="route auto: нет диагностики${svc:+ для $svc}; выполните zapretctl diagnose ${svc:-youtube}"
+        return 1
+      }
+      ROUTE_SERVICE=$(diag_state_get "$f" SERVICE)
+      ROUTE_VERDICT=$(diag_state_get "$f" VERDICT)
+      action=$(diag_state_get "$f" ACTION)
+      ROUTE_ACTION=$action
+      ROUTE_REASON=$(diag_state_get "$f" REASON)
+      case "$action" in
+        warp_proxy|warp_proxy_pac)
+          ROUTE_TARGET=warp-proxy; ROUTE_MODE=warp-proxy; ROUTE_WARP_MODE=proxy ;;
+        zapret)
+          ROUTE_TARGET=zapret; ROUTE_MODE=zapret; ROUTE_WARP_MODE=proxy ;;
+        dns_on)
+          ROUTE_TARGET=dns ;;
+        none)
+          ROUTE_TARGET=noop ;;
+        *)
+          ROUTE_TARGET=unknown
+          ROUTE_ERROR="route auto: рекомендация '${action:-unknown}' не поддерживается; соберите report и проверьте вручную"
+          return 1 ;;
+      esac
+      ;;
+    *)
+      ROUTE_ERROR="route: неизвестный профиль: $profile (auto|direct|zapret|warp-proxy|warp)"
+      return 1 ;;
+  esac
+  return 0
+}
+
+route_print_plan() {
+  hdr "route plan"
+  if [[ "$ROUTE_PROFILE" == auto ]]; then
+    msg "  источник: diagnose ${ROUTE_SERVICE:-?} (verdict=${ROUTE_VERDICT:-?}, action=${ROUTE_ACTION:-?})"
+  else
+    msg "  источник: профиль $ROUTE_PROFILE"
+  fi
+  msg "  цель: $ROUTE_TARGET"
+  if [[ "$ROUTE_TARGET" == dns ]]; then
+    msg "  действие: включить DoT/DoH (zapretctl dns on); MODE без изменений"
+  elif [[ "$ROUTE_TARGET" == noop ]]; then
+    msg "  действие: изменения не требуются"
+  else
+    msg "  MODE: $MODE -> $ROUTE_MODE"
+    msg "  WARP_MODE: $WARP_MODE -> $ROUTE_WARP_MODE"
+  fi
+  msg "  причина: ${ROUTE_REASON:-нет данных}"
+}
+
+route_apply_plan() {
+  case "$ROUTE_TARGET" in
+    noop)
+      ok "изменения не требуются (verdict=${ROUTE_VERDICT:-?})"
+      ;;
+    dns)
+      if cmd_dns on; then
+        ok "маршрут применён: DoT/DoH включён"
+      else
+        err "route apply: не удалось включить DoT/DoH"
+        return 1
+      fi
+      ;;
+    direct|zapret|warp-proxy|warp)
+      MODE=$ROUTE_MODE
+      WARP_MODE=$ROUTE_WARP_MODE
+      if apply_with_rollback; then
+        if (( APPLY_ROLLED_BACK )); then
+          err "route apply: применение не удалось, выполнен откат на last-good"
+          return 1
+        fi
+        ok "маршрут применён: MODE=$MODE WARP_MODE=$WARP_MODE (strategy=$ZAPRET_STRATEGY)"
+      else
+        err "route apply: применение не удалось"
+        return 1
+      fi
+      ;;
+    *)
+      err "route apply: недопустимая цель плана: ${ROUTE_TARGET:-?}"
+      return 1
+      ;;
+  esac
+}
+
+cmd_route() {
+  local sub=${1:-status}
+  shift || true
+  case "$sub" in
+    status)
+      hdr "route status"
+      if zapret_active; then msg "  zapret: active ($ZAPRET_SERVICE)"; else msg "  zapret: inactive ($ZAPRET_SERVICE)"; fi
+      if pgrep -x nfqws >/dev/null 2>&1; then msg "  nfqws: running"; else msg "  nfqws: not running"; fi
+      msg "  MODE=$MODE WARP_MODE=$WARP_MODE strategy=$ZAPRET_STRATEGY iface=$ZAPRET_INTERFACE gamefilter=$(gamefilter_mode)"
+      if [[ -f "$STATE_DIR/last-good.conf" ]]; then
+        msg "  last-good: MODE=$(state_get "$STATE_DIR/last-good.conf" MODE) strategy=$(state_get "$STATE_DIR/last-good.conf" ZAPRET_STRATEGY)"
+      else
+        msg "  last-good: ещё не сохранён"
+      fi
+      ;;
+    plan)
+      local profile="" svc="" arg
+      while [[ $# -gt 0 ]]; do
+        arg=$1
+        case "$arg" in
+          --profile)
+            [[ $# -ge 2 ]] || die "route plan: для --profile нужен аргумент"
+            profile=$2; shift 2 ;;
+          --service)
+            [[ $# -ge 2 ]] || die "route plan: для --service нужен аргумент"
+            svc=$2; shift 2 ;;
+          *) die "route plan: неизвестный аргумент: $arg" ;;
+        esac
+      done
+      [[ -n "$profile" ]] || die "использование: zapretctl route plan --profile <auto|direct|zapret|warp-proxy|warp> [--service S]"
+      route_resolve_plan "$profile" "$svc" || { err "$ROUTE_ERROR"; return 1; }
+      route_print_plan
+      ;;
+    apply)
+      local profile="" svc="" yes=0 arg
+      while [[ $# -gt 0 ]]; do
+        arg=$1
+        case "$arg" in
+          --profile)
+            [[ $# -ge 2 ]] || die "route apply: для --profile нужен аргумент"
+            profile=$2; shift 2 ;;
+          --service)
+            [[ $# -ge 2 ]] || die "route apply: для --service нужен аргумент"
+            svc=$2; shift 2 ;;
+          --yes) yes=1; shift ;;
+          *) die "route apply: неизвестный аргумент: $arg" ;;
+        esac
+      done
+      [[ -n "$profile" ]] || die "использование: zapretctl route apply --profile <auto|direct|zapret|warp-proxy|warp> [--yes] [--service S]"
+      route_resolve_plan "$profile" "$svc" || { err "$ROUTE_ERROR"; return 1; }
+      if [[ "$ROUTE_TARGET" == unknown ]]; then
+        err "$ROUTE_ERROR"; return 1
+      fi
+      if (( ! yes )); then
+        if [[ ! -t 0 ]]; then
+          err "route apply: требуется подтверждение --yes в неинтерактивном режиме"
+          return 1
+        fi
+        need_root route apply "$@"
+        route_print_plan
+        local ans=""
+        read -rp 'Применить? [y/N]: ' ans || ans=""
+        [[ "$ans" =~ ^[Yy]$ ]] || { err "отменено пользователем"; return 1; }
+      else
+        need_root route apply "$@"
+      fi
+      route_apply_plan
+      ;;
+    *)
+      msg "использование: zapretctl route {status|plan|apply}"
+      ;;
   esac
 }
 
@@ -1124,6 +1413,12 @@ zapretctl — zapret + Cloudflare WARP launcher
   dns status|on|off|test [домен]     DNS-over-TLS (обход подмены DNS)
   boot print|status|enable|disable   автозапуск через systemd
   tune [опции]              подбор стратегий по сервисам (см. tune.sh --help)
+  diagnose <service> [--json] [--no-warp]  диагностика youtube/steam/dns
+  advise [--json] [service]  рекомендация по последней диагностике
+  route status              текущий маршрут и last-good
+  route plan --profile <auto|direct|zapret|warp-proxy|warp> [--service S]
+  route apply --profile <...> [--yes] [--service S]  применить с откатом
+  report [--output FILE] [--no-logs]  диагностический архив для issue
   menu                      интерактивное меню управления
 
 Конфиг: $CONF
@@ -1142,6 +1437,10 @@ case "${1:-}" in
   ggc)      shift; cmd_ggc "$@" ;;
   rollback) shift; cmd_rollback "$@" ;;
   watchdog) shift; cmd_watchdog "$@" ;;
+  diagnose) shift; cmd_diagnose "$@" ;;
+  advise)   shift; cmd_advise "$@" ;;
+  route)    shift; cmd_route "$@" ;;
+  report)   shift; cmd_report "$@" ;;
   warp)     shift; cmd_warp "$@" ;;
   dns)      shift; cmd_dns "$@" ;;
   boot)     shift; cmd_boot "$@" ;;

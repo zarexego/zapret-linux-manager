@@ -10,7 +10,7 @@
 Arch Linux • systemd • NetworkManager + systemd-resolved
 
 [![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v1.1.0-blue?style=for-the-badge)](../../releases)
+[![Release](https://img.shields.io/badge/Release-v1.3.0-blue?style=for-the-badge)](../../releases)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%2F%20systemd-important?style=for-the-badge&logo=linux&logoColor=white)](../../)
 [![Stars](https://img.shields.io/github/stars/zarexego/zapret-linux-manager?style=social)](https://github.com/zarexego/zapret-linux-manager/stargazers)
 [![Forks](https://img.shields.io/github/forks/zarexego/zapret-linux-manager?style=social)](https://github.com/zarexego/zapret-linux-manager/network/members)
@@ -21,7 +21,7 @@ Arch Linux • systemd • NetworkManager + systemd-resolved
 
 <div align="center">
 
-[Быстрый старт](#быстрый-старт) • [Возможности](#возможности) • [Использование](#использование) • [Конфиг](#конфиг) • [Game Filter](#game-filter-flowseal) • [Подбор стратегий](#подбор-стратегий-tune) • [GGC-ipset](#ggc-ipset-для-youtube-quic) • [DNS и DoT](#dns-и-dot) • [YouTube и QUIC](#youtube-и-quic) • [Steam Workshop](#steam-workshop) • [Watchdog и откат](#watchdog-и-откат-last-good) • [WARP](#warp) • [Автозагрузка](#автозагрузка) • [Разработка и тесты](#разработка-и-тесты) • [Поддержка](#поддержка-и-помощь)
+[Быстрый старт](#быстрый-старт) • [Возможности](#возможности) • [Использование](#использование) • [Конфиг](#конфиг) • [Game Filter](#game-filter-flowseal) • [Подбор стратегий](#подбор-стратегий-tune) • [GGC-ipset](#ggc-ipset-для-youtube-quic) • [DNS и DoT](#dns-и-dot) • [YouTube и QUIC](#youtube-и-quic) • [Steam Workshop](#steam-workshop) • [Диагностика и маршрут](#диагностика-и-маршрут-service-doctor) • [Watchdog и откат](#watchdog-и-откат-last-good) • [WARP](#warp) • [Автозагрузка](#автозагрузка) • [Разработка и тесты](#разработка-и-тесты) • [Roadmap](ROADMAP.md) • [Поддержка](#поддержка-и-помощь)
 
 </div>
 
@@ -74,6 +74,8 @@ sudo ./zapretctl menu
   - Linux-нативная интеграция: systemd-юниты, автозапуск, NM-dispatcher, systemd-resolved
   - Режимы: `zapret`, `warp-proxy` (SOCKS5 + zapret), `warp` (полный туннель с откатом), `off`
   - Каталог сервисов и tune-матрица с профилями и пробами TCP/QUIC; tune v2 проверяет GGC через HTTP/3 SABR и умеет откатывать неудачное применение
+  - Service Doctor: многослойная диагностика YouTube/Steam/DNS (DNS против DoH, TCP/TLS/HTTP, QUIC, реальные GGC/CDN-объекты и путь через WARP) с вердиктом, уверенностью и рекомендацией
+  - Smart Route: `route plan/apply` применяет минимальный профиль (`direct`/`zapret`/`warp-proxy`/`warp`/DoT) с подтверждением и откатом на `last-good`; `report` собирает санитизированный архив для issue
   - GGC-ipset без правки вендорных списков: ручной `ipset-ggc-user.txt`, автосписок из YouTube и runtime `ipset-ggc.txt`, подставляемый в правила `nfqws`
   - Game Filter (фича обвязки Flowseal): захват портов `1024-65535` для TCP/UDP с командами `gamefilter` и пунктом меню
   - Watchdog по systemd-таймеру: проверка сервиса/`nfqws`/nftables/YouTube, перезапуск с лимитом и откат на last-good
@@ -82,7 +84,7 @@ sudo ./zapretctl menu
   - Steam Workshop: домены CDN/API Akamai/Steam в user-list, чтобы не оставалась пустая страница
 
 - **Команды**
-  - `status`, `doctor`, `start/stop/restart`, `strategy`, `gamefilter`, `ggc`, `rollback`, `watchdog`, `warp`, `dns`, `boot`, `tune`, `menu`
+  - `status`, `doctor`, `start/stop/restart`, `strategy`, `gamefilter`, `ggc`, `rollback`, `watchdog`, `warp`, `dns`, `boot`, `tune`, `diagnose`, `advise`, `route`, `report`, `menu`
   - Проверка состояния сервисов/`nfqws`/WARP и доступности Google/YouTube/Discord
 
 ---
@@ -105,6 +107,10 @@ sudo ./zapretctl ggc show            # GGC-списки (ручной/авто/r
 sudo ./zapretctl ggc update          # обновить автосписок из YouTube и перезапустить zapret
 sudo ./zapretctl rollback            # вернуть last-good (стратегия/MODE)
 ./zapretctl watchdog status          # состояние watchdog и last-good
+./zapretctl diagnose youtube         # диагностика причины и рекомендация
+./zapretctl advise                    # совет по последней диагностике
+./zapretctl route plan --profile auto  # план без изменений
+./zapretctl report --output /tmp/zapret-report.tar.gz  # архив для issue
 ```
 
 `start`, `stop`, `restart`, `gamefilter off|tcp|udp|all`, `ggc update`, `rollback` и `watchdog enable/disable` требуют root (скрипт сам вызывает `sudo`).
@@ -294,6 +300,35 @@ sudo ./zapretctl restart
 
 ---
 
+## Диагностика и маршрут (Service Doctor)
+
+`v1.3` сначала выясняет **что именно сломано**, и только потом предлагает минимальное изменение. Диагностика не требует root и ничего не меняет в системе.
+
+```bash
+./zapretctl diagnose youtube
+./zapretctl diagnose steam --json
+./zapretctl diagnose dns --no-warp
+./zapretctl advise
+./zapretctl advise --json
+
+./zapretctl route status
+./zapretctl route plan --profile auto --service youtube
+sudo ./zapretctl route apply --profile auto --service youtube --yes
+```
+
+- `diagnose youtube|steam|dns` проверяет системный DNS против DoH, доступность HTML/API, TCP и HTTP/3 (QUIC), range-запрос к GGC, объекты CDN Steam и те же проверки через WARP SOCKS5 (если WARP запущен; `--no-warp` отключает альтернативный путь).
+- Коды возврата: `0` — работает, `1` — работает с деградацией, `2` — сервис недоступен, `3` — недостаточно данных.
+- Вердикты: `OK`, `DNS_POISON`, `TCP_DPI`, `QUIC_BLOCK`, `BAD_GGC`, `CDN_BLOCK`, `WARP_OK`, `UNKNOWN`. Рекомендации: `none`, `dns_on`, `zapret`, `warp_proxy`, `warp_proxy_pac`, `unknown`.
+- `advise` читает последнюю сохранённую диагностику (`engine/state/diagnose-*.json`); `--json` отдаёт стабильную схему `schema: 1`.
+- `route plan --profile auto` строит план по последней диагностике и **ничего не меняет**. Профили: `auto`, `direct`, `zapret`, `warp-proxy`, `warp` (для `dns_on` включается DoT).
+- `route apply` без `--yes` спрашивает подтверждение (в non-TTY без `--yes` завершается ошибкой). При сбое применения выполняется откат на `last-good`, а команда возвращает ошибку.
+- `report [--output FILE] [--no-logs]` собирает `tar.gz` с версией, ОС/ядром, санитизированным конфигом, состоянием и диагностикой. Из отчёта удаляются публичные IP, MAC, токены, cookies и query-параметры. Существующий файл не перезаписывается.
+
+> [!NOTE]
+> Пробы проверяют репрезентативные HTML/API/GGC/CDN-эндпоинты и не гарантируют воспроизведение видеопотока YouTube. Без поддержки HTTP/3 в `curl` QUIC-проверки пропускаются, а уверенность вердикта может снижаться.
+
+---
+
 ## Watchdog и откат (last-good)
 
 ```bash
@@ -399,14 +434,16 @@ journalctl -u zapret-watchdog.service -n 50 --no-pager
 
 ## Разработка и тесты
 
+План развития и критерии версий: [ROADMAP.md](ROADMAP.md).
+
 ```bash
 make check                 # bash -n + ShellCheck (нужен пакет shellcheck)
 make test                  # sandbox-тесты; локально использует unshare -r -m, в CI — root
 make package               # dist/zapret-linux-manager-<версия>.tar.gz + .sha256
-VERSION=v1.2.0 make package
+VERSION=v1.3.0 make package
 ```
 
-- `tests/` покрывает GGC (`sync`/`update`/fallback), парсинг всех стратегий и Game Filter, `tune --apply` (успех/откат), watchdog (сеть 1/2, восстановление, откат, лимит 3/час), `zapretctl` (Game Filter, last-good, откат стратегии, `ggc update`). Подробнее — `tests/run.sh`.
+- `tests/` покрывает GGC (`sync`/`update`/fallback), парсинг всех стратегий и Game Filter, `tune --apply` (успех/откат), watchdog (сеть 1/2, восстановление, откат, лимит 3/час), `zapretctl` (Game Filter, last-good, откат стратегии, `ggc update`), а также `diagnose`/`advise`/`route`/`report` на фикстурах без сети (плохой GGC, CDN-блок Steam, DNS-подмена, UNKNOWN, откат `route apply`, санитизация отчёта). Подробнее — `tests/run.sh`.
 - GitHub Actions: `.github/workflows/ci.yml` проверяет lint/tests/сборку на push в `main` и PR; `.github/workflows/release.yml` по тегу `v*` собирает архив и публикует GitHub Release.
 - В архив не попадают `.git`, `config`, `results`, runtime-состояние (`engine/state`, `conf.env`, GGC auto/runtime) и логи; сборка идёт с фиксированными mtime/владельцем для воспроизводимости.
 - Для shellcheck вне `PATH`: `make check SHELLCHECK=/путь/к/shellcheck`.
@@ -422,7 +459,7 @@ VERSION=v1.2.0 make package
 
 **Прежде чем создавать Issue или Discussion:**
 
-1. Выполните `./zapretctl doctor` и `sudo ./zapretctl status`.
+1. Выполните `./zapretctl doctor`, `sudo ./zapretctl status` и `./zapretctl diagnose youtube` (или `steam`/`dns`).
 2. Попробуйте другой профиль/стратегию: `sudo ./zapretctl tune run --profile blocked` или `sudo ./zapretctl strategy set general_alt10.bat`.
 3. Для YouTube-видео проверьте HTTP/3 в браузере и GGC-ipset: `./zapretctl ggc show`, при необходимости `sudo ./zapretctl ggc update` (см. [GGC-ipset](#ggc-ipset-для-youtube-quic)).
 4. Посмотрите [Issues в репозитории со стратегиями Flowseal](https://github.com/Flowseal/zapret-discord-youtube/issues) — возможно, проблема уже обсуждается там.

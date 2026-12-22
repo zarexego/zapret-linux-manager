@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 SHELLCHECK ?= shellcheck
-BASH_FILES := zapretctl tune.sh install.sh uninstall.sh $(wildcard engine/*.sh scripts/*.sh tests/*.sh)
+BASH_FILES := zapretctl tune.sh install.sh uninstall.sh $(wildcard engine/*.sh engine/services.d/*.sh scripts/*.sh tests/*.sh)
 
 .PHONY: check bash-syntax shellcheck test package clean
 
