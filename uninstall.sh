@@ -2,7 +2,7 @@
 # Удаление системных интеграций zapret-linux-manager.
 # Файлы проекта не удаляются — каталог можно убрать вручную.
 set -uo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit 1
 ROOT=$(pwd)
 
 if [[ ${EUID:-$(id -u)} -ne 0 ]]; then

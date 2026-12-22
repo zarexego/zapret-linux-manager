@@ -1,5 +1,51 @@
 # Changelog
 
+## v1.2.0 — 2026-12-22
+
+### Game Filter (Flowseal)
+
+- Добавлены `GAMEFILTER_TCP`/`GAMEFILTER_UDP` (по умолчанию `false`) в `zapretctl`,
+  `tune.sh`, `config.example` и `last-good`; значения валидируются и сохраняются
+  при применении стратегий и tune-откате.
+- Новая команда `zapretctl gamefilter status|off|tcp|udp|all`: подставляет порты
+  `1024-65535` в правила через `conf.env` (`gamefiltertcp`/`gamefilterudp`),
+  отключённая сторона получает dummy-порт `12`, `off` убирает доп. правила.
+  При ошибке применения возвращается прежний режим; `status` показывает
+  текущий Game Filter.
+- Добавлен пункт Game Filter в интерактивное меню.
+
+### UX и меню
+
+- В меню добавлены GGC (`show/sync/update`), watchdog (`status/enable/disable`)
+  и откат на `last-good`; tune-меню расширено профилями и проверкой YouTube.
+- Пункт «Включить обход» теперь вызывает `start zapret` (с сохранением
+  `last-good`), а не обходит штатный путь применения.
+- Редактор конфига сам ищет nano/vim/vi и предлагает применить изменения;
+  исправлены ShellCheck-замечания в `zapretctl` и `uninstall.sh`.
+- `tune.sh` после успешного отката неудачного `--apply` обновляет `last-good`.
+- Для тестов доступен override пути systemd-юнита `ZAPRET_ENGINE_UNIT`.
+
+### Сеть и совместимость
+
+- Steam Workshop: в `list-general-user.txt` добавлены домены CDN/API Steam
+  (`steamcommunity-a.akamaihd.net`, `cdn.akamai.steamstatic.com`,
+  `store.akamai.steamstatic.com`, `cdn.fastly.steamstatic.com`,
+  `steamuserimages-a.akamaihd.net`, `steamusercontent.com`,
+  `api.steampowered.com` и др.); устраняет пустую мастерскую при доступной
+  HTML-странице.
+- README: описана рабочая схема YouTube через HTTPS RR + DoH, отключение IPv6
+  для проблемных сетей и опциональный PAC через WARP для недоступных GGC-хостов.
+
+### CI, тесты и упаковка
+
+- Добавлены `tests/` (`run.sh` + sandbox-тесты GGC, service/Game Filter,
+  tune, watchdog, `zapretctl`), `Makefile` (`check`, `test`, `package`) и
+  `scripts/package.sh` (воспроизводимый tar.gz + SHA-256 без личных/runtime
+  файлов).
+- GitHub Actions: `ci.yml` (lint, ShellCheck, тесты, smoke-сборка на push/PR) и
+  `release.yml` (сборка и публикация GitHub Release по тегу `v*`).
+- Обновлены `README.md`, `.gitignore` (`dist/`) и `config.example`.
+
 ## v1.1.0 — 2026-12-18
 
 - Лицензионная чистота: `engine/service.sh` переписан с нуля под MIT и больше

@@ -13,3 +13,17 @@ account.proton.me
 mail.proton.me
 protonmail.com
 web.telegram.org
+steamcommunity.com
+www.steamcommunity.com
+steamcommunity-a.akamaihd.net
+steamuserimages-a.akamaihd.net
+steamusercontent.com
+steamusercontent-a.akamaihd.net
+steamcdn-a.akamaihd.net
+steamstatic.com
+akamai.steamstatic.com
+cdn.akamai.steamstatic.com
+store.akamai.steamstatic.com
+cdn.fastly.steamstatic.com
+api.steampowered.com
+store.steampowered.com

@@ -20,16 +20,15 @@ CONF="${ZAPRETCTL_CONF:-$ROOT/config}"
 SERVICES_FILE="$ROOT/services.list"
 RESULTS_DIR="$ROOT/results"
 
-MODE=zapret
 ZAPRET_DIR="$ROOT/engine"
 ZAPRET_SERVICE=zapret-engine.service
-ZAPRET_STRATEGY=general_alt11.bat
 ZAPRET_INTERFACE=any
-ENGINE_UNIT=/etc/systemd/system/zapret-engine.service
-LEGACY_SERVICE=zapret_discord_youtube.service
+ENGINE_UNIT="${ZAPRET_ENGINE_UNIT:-/etc/systemd/system/zapret-engine.service}"
 
 # shellcheck disable=SC1090
 [[ -f "$CONF" ]] && source "$CONF"
+GAMEFILTER_TCP="${GAMEFILTER_TCP:-false}"
+GAMEFILTER_UDP="${GAMEFILTER_UDP:-false}"
 
 CURL_HTTP3=0
 if curl --version 2>/dev/null | grep -qiE 'HTTP3|ngtcp2|nghttp3'; then CURL_HTTP3=1; fi
@@ -46,6 +45,9 @@ warn(){ printf '%s!%s %s\n' "$Y" "$N" "$*"; }
 err(){ printf '%s✘%s %s\n' "$R" "$N" "$*"; }
 hdr(){ printf '%s== %s ==%s\n' "$B" "$*" "$N"; }
 die(){ err "$*"; exit 1; }
+
+case "$GAMEFILTER_TCP" in true|false) ;; *) die "config: GAMEFILTER_TCP должен быть true/false" ;; esac
+case "$GAMEFILTER_UDP" in true|false) ;; *) die "config: GAMEFILTER_UDP должен быть true/false" ;; esac
 
 need_root(){ [[ ${EUID:-$(id -u)} -eq 0 ]] || exec sudo -- "$SELF" "${ORIG_ARGS[@]}"; }
 
@@ -259,17 +261,21 @@ service_up(){
 
 tune_save_last_good(){
   mkdir -p "$STATE_DIR"
-  local mode strat iface wmode
+  local mode strat iface wmode gtcp gudp
   mode=$(awk -F= '$1=="MODE"{v=substr($0,index($0,"=")+1); gsub(/^[ \t"]+|[ \t"]+$/,"",v); print v; exit}' "$CONF" 2>/dev/null)
   strat=$(awk -F= '$1=="ZAPRET_STRATEGY"{v=substr($0,index($0,"=")+1); gsub(/^[ \t"]+|[ \t"]+$/,"",v); print v; exit}' "$CONF" 2>/dev/null)
   iface=$(awk -F= '$1=="ZAPRET_INTERFACE"{v=substr($0,index($0,"=")+1); gsub(/^[ \t"]+|[ \t"]+$/,"",v); print v; exit}' "$CONF" 2>/dev/null)
   wmode=$(awk -F= '$1=="WARP_MODE"{v=substr($0,index($0,"=")+1); gsub(/^[ \t"]+|[ \t"]+$/,"",v); print v; exit}' "$CONF" 2>/dev/null)
+  gtcp=$(awk -F= '$1=="GAMEFILTER_TCP"{v=substr($0,index($0,"=")+1); gsub(/^[ \t"]+|[ \t"]+$/,"",v); print v; exit}' "$CONF" 2>/dev/null)
+  gudp=$(awk -F= '$1=="GAMEFILTER_UDP"{v=substr($0,index($0,"=")+1); gsub(/^[ \t"]+|[ \t"]+$/,"",v); print v; exit}' "$CONF" 2>/dev/null)
   [[ -n "$mode" ]] || mode=zapret
   [[ -n "$strat" ]] || strat=general_alt11.bat
   [[ -n "$iface" ]] || iface=any
   [[ -n "$wmode" ]] || wmode=proxy
-  printf 'MODE=%s\nZAPRET_STRATEGY=%s\nZAPRET_INTERFACE=%s\nWARP_MODE=%s\n' \
-    "$mode" "$strat" "$iface" "$wmode" >"$STATE_DIR/last-good.conf" 2>/dev/null || true
+  case "$gtcp" in true|false) ;; *) gtcp=false ;; esac
+  case "$gudp" in true|false) ;; *) gudp=false ;; esac
+  printf 'MODE=%s\nZAPRET_STRATEGY=%s\nZAPRET_INTERFACE=%s\nGAMEFILTER_TCP=%s\nGAMEFILTER_UDP=%s\nWARP_MODE=%s\n' \
+    "$mode" "$strat" "$iface" "$gtcp" "$gudp" "$wmode" >"$STATE_DIR/last-good.conf" 2>/dev/null || true
 }
 
 # --- очистка тестового движка ---------------------------------------------
@@ -295,7 +301,7 @@ cleanup(){
       [[ -s "$PREV_CONF" ]] && cp -f "$PREV_CONF" "$CONF"
       systemctl restart "$ZAPRET_SERVICE" >/dev/null 2>&1 || true
       sleep 2
-      if service_up; then warn "откат выполнен"; else err "откат не поднялся"; fi
+      if service_up; then warn "откат выполнен"; tune_save_last_good; else err "откат не поднялся"; fi
     elif service_up; then
       tune_save_last_good
     fi
@@ -317,8 +323,8 @@ apply_strategy(){
   fi
   cat >"$ZAPRET_DIR/conf.env" <<EOF
 interface=$ZAPRET_INTERFACE
-gamefiltertcp=false
-gamefilterudp=false
+gamefiltertcp=$GAMEFILTER_TCP
+gamefilterudp=$GAMEFILTER_UDP
 strategy=$s
 firewall_backend=auto
 EOF
@@ -460,7 +466,6 @@ cmd_run(){
     if [[ "$APPLY" == 1 ]]; then
       if [[ "${bestscore:-0}" -gt 0 ]]; then
         apply_strategy "$best"
-        ZAPRET_STRATEGY="$best"
         ok "применено: strategy=$best"
         RESTORE_START=yes
       else

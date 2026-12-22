@@ -26,6 +26,8 @@ ZAPRET_DIR="$ROOT/engine"
 ZAPRET_SERVICE=zapret-engine.service
 ZAPRET_STRATEGY=general_alt11.bat
 ZAPRET_INTERFACE=any
+GAMEFILTER_TCP=false
+GAMEFILTER_UDP=false
 WARP_MODE=proxy
 WARP_PROXY_PORT=40000
 DOT_RESOLVERS="1.1.1.1#cloudflare-dns.com 1.0.0.1#cloudflare-dns.com"
@@ -66,6 +68,8 @@ load_conf() {
       ZAPRET_SERVICE) ZAPRET_SERVICE="$v" ;;
       ZAPRET_STRATEGY) ZAPRET_STRATEGY="$v" ;;
       ZAPRET_INTERFACE) ZAPRET_INTERFACE="$v" ;;
+      GAMEFILTER_TCP) GAMEFILTER_TCP="$v" ;;
+      GAMEFILTER_UDP) GAMEFILTER_UDP="$v" ;;
       WARP_MODE) WARP_MODE="$v" ;;
       WARP_PROXY_PORT) WARP_PROXY_PORT="$v" ;;
       DOT_RESOLVERS) DOT_RESOLVERS="$v" ;;
@@ -73,6 +77,8 @@ load_conf() {
     esac
   done <"$CONF"
   case "$MODE" in zapret|warp|warp-proxy|off) ;; *) die "config: неверный MODE='$MODE'" ;; esac
+  case "$GAMEFILTER_TCP" in true|false) ;; *) die "config: GAMEFILTER_TCP должен быть true/false" ;; esac
+  case "$GAMEFILTER_UDP" in true|false) ;; *) die "config: GAMEFILTER_UDP должен быть true/false" ;; esac
   case "$WARP_MODE" in proxy|warp) ;; *) die "config: неверный WARP_MODE='$WARP_MODE'" ;; esac
   [[ "$WARP_PROXY_PORT" =~ ^[0-9]+$ ]] || die "config: WARP_PROXY_PORT не число"
   [[ "$ZAPRET_SERVICE" =~ ^[A-Za-z0-9_.@-]+$ ]] || die "config: неверный ZAPRET_SERVICE"
@@ -102,6 +108,8 @@ ZAPRET_DIR=$zdir
 ZAPRET_SERVICE=$ZAPRET_SERVICE
 ZAPRET_STRATEGY=$ZAPRET_STRATEGY
 ZAPRET_INTERFACE=$ZAPRET_INTERFACE
+GAMEFILTER_TCP=$GAMEFILTER_TCP
+GAMEFILTER_UDP=$GAMEFILTER_UDP
 WARP_MODE=$WARP_MODE
 WARP_PROXY_PORT=$WARP_PROXY_PORT
 DOT_RESOLVERS="$DOT_RESOLVERS"
@@ -117,6 +125,18 @@ warp_connected() { warp-cli --accept-tos status 2>/dev/null | grep -qi 'Connecte
 
 probe() { local c; c=$(curl -sS -m 8 -o /dev/null -w '%{http_code}' "$1" 2>/dev/null); printf '%s' "${c:-000}"; }
 is_up() { [[ "$1" =~ ^(2|3) ]]; }
+
+gamefilter_mode(){
+  if [[ "$GAMEFILTER_TCP" == true && "$GAMEFILTER_UDP" == true ]]; then
+    printf 'all'
+  elif [[ "$GAMEFILTER_TCP" == true ]]; then
+    printf 'tcp'
+  elif [[ "$GAMEFILTER_UDP" == true ]]; then
+    printf 'udp'
+  else
+    printf 'off'
+  fi
+}
 conn() {
   local name=$1 url=$2 code
   code=$(probe "$url")
@@ -129,8 +149,8 @@ set_zapret_conf() {
   [[ -d "$ZAPRET_DIR" ]] || die "ZAPRET_DIR не найден: $ZAPRET_DIR"
   cat >"$f" <<EOF
 interface=$ZAPRET_INTERFACE
-gamefiltertcp=false
-gamefilterudp=false
+gamefiltertcp=$GAMEFILTER_TCP
+gamefilterudp=$GAMEFILTER_UDP
 strategy=$ZAPRET_STRATEGY
 firewall_backend=auto
 EOF
@@ -188,6 +208,8 @@ write_last_good(){
 MODE=$MODE
 ZAPRET_STRATEGY=$ZAPRET_STRATEGY
 ZAPRET_INTERFACE=$ZAPRET_INTERFACE
+GAMEFILTER_TCP=$GAMEFILTER_TCP
+GAMEFILTER_UDP=$GAMEFILTER_UDP
 WARP_MODE=$WARP_MODE
 EOF
 }
@@ -195,17 +217,23 @@ state_get(){
   awk -F= -v k="$2" '$1==k { v=substr($0,index($0,"=")+1); gsub(/^[ \t"]+|[ \t"]+$/,"",v); out=v } END { print out }' "$1" 2>/dev/null
 }
 restore_last_good(){
-  local f="$STATE_DIR/last-good.conf" mode strategy iface wmode
+  local f="$STATE_DIR/last-good.conf" mode strategy iface wmode gtcp gudp
   [[ -f "$f" ]] || return 1
   mode=$(state_get "$f" MODE)
   strategy=$(state_get "$f" ZAPRET_STRATEGY)
   iface=$(state_get "$f" ZAPRET_INTERFACE)
   wmode=$(state_get "$f" WARP_MODE)
+  gtcp=$(state_get "$f" GAMEFILTER_TCP)
+  gudp=$(state_get "$f" GAMEFILTER_UDP)
   case "$mode" in zapret|warp|warp-proxy|off) ;; *) return 1 ;; esac
+  case "$gtcp" in true|false) ;; *) gtcp=false ;; esac
+  case "$gudp" in true|false) ;; *) gudp=false ;; esac
   [[ -n "$strategy" && -f "$ZAPRET_DIR/zapret-latest/$strategy" ]] || return 1
   MODE=$mode
   ZAPRET_STRATEGY=$strategy
   ZAPRET_INTERFACE=${iface:-any}
+  GAMEFILTER_TCP=$gtcp
+  GAMEFILTER_UDP=$gudp
   WARP_MODE=${wmode:-proxy}
   save_conf
   apply_mode
@@ -339,7 +367,7 @@ cmd_status() {
     fi
   fi
   if pgrep -x nfqws >/dev/null; then ok "nfqws: pid $(pgrep -x nfqws | tr '\n' ' ')"; else err "nfqws: не запущен"; fi
-  msg "  strategy=$ZAPRET_STRATEGY  iface=$ZAPRET_INTERFACE"
+  msg "  strategy=$ZAPRET_STRATEGY  iface=$ZAPRET_INTERFACE  gamefilter=$(gamefilter_mode) (TCP=$GAMEFILTER_TCP, UDP=$GAMEFILTER_UDP)"
   if [[ -s "$ZAPRET_DIR/zapret-latest/lists/ipset-ggc.txt" ]]; then
     local ggc_n; ggc_n=$(grep -vcE '^[[:space:]]*(#|$)' "$ZAPRET_DIR/zapret-latest/lists/ipset-ggc.txt" 2>/dev/null || true)
     ok "GGC-ipset: ${ggc_n:-0} записей"
@@ -421,7 +449,7 @@ cmd_stop() {
 }
 
 cmd_restart() {
-  need_root "$@"
+  need_root
   apply_with_rollback
 }
 
@@ -429,9 +457,14 @@ cmd_strategy() {
   local sub=${1:-}
   case "$sub" in
     list)
-      local p="$ZAPRET_DIR/zapret-latest"
+      local p="$ZAPRET_DIR/zapret-latest" f
       [[ -d "$p" ]] || die "нет каталога стратегий: $p"
-      ( cd "$p" && ls -1 *.bat 2>/dev/null | grep -v '^service.bat$' ) | sed 's/^/  /'
+      for f in "$p"/*.bat; do
+        [[ -f "$f" ]] || continue
+        f=${f##*/}
+        [[ "$f" == service.bat ]] && continue
+        printf '  %s\n' "$f"
+      done
       ;;
     set)
       local s=${2:-}; [[ -n "$s" ]] || die "укажите имя стратегии"
@@ -493,6 +526,53 @@ cmd_strategy() {
     *)
       msg "использование: zapretctl strategy {list|set NAME|auto}"
       ;;
+  esac
+}
+
+cmd_gamefilter() {
+  local sub=${1:-status}
+  case "$sub" in
+    status|show)
+      ok "Game Filter: $(gamefilter_mode) (TCP=$GAMEFILTER_TCP, UDP=$GAMEFILTER_UDP)"
+      if [[ "$(gamefilter_mode)" == off ]]; then
+        msg "  выключен: порты 1024-65535 не добавляются в правила"
+      else
+        warn "  1024-65535 добавляются в активные протоколы — через zapret пойдёт весь трафик на этих портах"
+      fi
+      ;;
+    off|tcp|udp|all)
+      need_root gamefilter "$sub"
+      local old_tcp=$GAMEFILTER_TCP old_udp=$GAMEFILTER_UDP active=0
+      local new_tcp=false new_udp=false
+      case "$sub" in
+        tcp) new_tcp=true ;;
+        udp) new_udp=true ;;
+        all) new_tcp=true; new_udp=true ;;
+      esac
+      zapret_active && active=1
+      if [[ "$new_tcp" == "$old_tcp" && "$new_udp" == "$old_udp" ]]; then
+        ok "Game Filter уже: $(gamefilter_mode) (TCP=$GAMEFILTER_TCP, UDP=$GAMEFILTER_UDP)"
+        return 0
+      fi
+      (( active )) && write_last_good
+      GAMEFILTER_TCP=$new_tcp
+      GAMEFILTER_UDP=$new_udp
+      save_conf
+      if (( active )); then
+        if ! apply_mode; then
+          err "не удалось применить Game Filter — возвращаю прежний режим"
+          GAMEFILTER_TCP=$old_tcp
+          GAMEFILTER_UDP=$old_udp
+          save_conf
+          apply_mode || true
+          return 1
+        fi
+        write_last_good || true
+      fi
+      ok "Game Filter: $(gamefilter_mode) (TCP=$GAMEFILTER_TCP, UDP=$GAMEFILTER_UDP)"
+      if (( ! active )); then msg "  сервис не активен — применится при следующем запуске"; fi
+      ;;
+    *) msg "использование: zapretctl gamefilter {status|off|tcp|udp|all}" ;;
   esac
 }
 
@@ -808,7 +888,13 @@ menu_header(){
 
 menu_strategy_pick(){
   local d="$ZAPRET_DIR/zapret-latest" f
-  mapfile -t arr < <( cd "$d" 2>/dev/null && ls -1 *.bat 2>/dev/null | grep -v '^service\.bat$' )
+  local -a arr=()
+  for f in "$d"/*.bat; do
+    [[ -f "$f" ]] || continue
+    f=${f##*/}
+    [[ "$f" == service.bat ]] && continue
+    arr+=("$f")
+  done
   ((${#arr[@]})) || { err "стратегии не найдены"; return; }
   local i
   for ((i=0;i<${#arr[@]};i++)); do printf '  %2d) %s\n' "$((i+1))" "${arr[$i]}"; done
@@ -824,21 +910,75 @@ menu_tune(){
     menu_header
     printf '  Подбор стратегий\n'
     printf '  1) Проверить текущую сеть (probe default)\n'
-    printf '  2) Матрица: профиль default\n'
-    printf '  3) Матрица: профиль youtube\n'
-    printf '  4) Матрица: профиль discord\n'
-    printf '  5) Матрица: профиль all\n'
-    printf '  6) default + применить лучшую (--apply)\n'
+    printf '  2) Проверить YouTube (probe youtube)\n'
+    printf '  3) Матрица: профиль default\n'
+    printf '  4) Матрица: профиль youtube\n'
+    printf '  5) Матрица: профиль discord\n'
+    printf '  6) Матрица: профиль blocked\n'
+    printf '  7) Матрица: профиль all\n'
+    printf '  8) default + применить лучшую (--apply)\n'
     printf '  0) Назад\n'
     read -rp $'\n> ' c
     case "$c" in
       1) bash "$ROOT/tune.sh" probe --profile default; menu_pause ;;
-      2) bash "$ROOT/tune.sh" run --profile default; menu_pause ;;
-      3) bash "$ROOT/tune.sh" run --profile youtube; menu_pause ;;
-      4) bash "$ROOT/tune.sh" run --profile discord; menu_pause ;;
-      5) bash "$ROOT/tune.sh" run --profile all; menu_pause ;;
-      6) bash "$ROOT/tune.sh" run --profile default --apply; menu_pause ;;
+      2) bash "$ROOT/tune.sh" probe --profile youtube; menu_pause ;;
+      3) bash "$ROOT/tune.sh" run --profile default; menu_pause ;;
+      4) bash "$ROOT/tune.sh" run --profile youtube; menu_pause ;;
+      5) bash "$ROOT/tune.sh" run --profile discord; menu_pause ;;
+      6) bash "$ROOT/tune.sh" run --profile blocked; menu_pause ;;
+      7) bash "$ROOT/tune.sh" run --profile all; menu_pause ;;
+      8) bash "$ROOT/tune.sh" run --profile default --apply; menu_pause ;;
       0) return ;;
+      *) warn "неверный пункт"; menu_pause ;;
+    esac
+  done
+}
+
+menu_gamefilter(){
+  while true; do
+    menu_header
+    cmd_gamefilter status
+    printf '  Режим Game Filter (порты 1024-65535)\n'
+    printf '  1) Выключить (off)\n'
+    printf '  2) TCP (tcp)\n'
+    printf '  3) UDP (udp)\n'
+    printf '  4) TCP+UDP (all)\n'
+    printf '  0) Назад\n'
+    read -rp $'\n> ' c
+    case "$c" in
+      1) cmd_gamefilter off; menu_pause ;;
+      2) cmd_gamefilter tcp; menu_pause ;;
+      3) cmd_gamefilter udp; menu_pause ;;
+      4) cmd_gamefilter all; menu_pause ;;
+      0) return ;;
+      *) warn "неверный пункт"; menu_pause ;;
+    esac
+  done
+}
+
+menu_ggc(){
+  while true; do
+    menu_header
+    printf '  GGC / watchdog / откат\n'
+    printf '  1) GGC-списки (show)\n'
+    printf '  2) Пересобрать runtime GGC (sync)\n'
+    printf '  3) Обновить GGC из YouTube (update)\n'
+    printf '  4) Watchdog: статус\n'
+    printf '  5) Watchdog: включить\n'
+    printf '  6) Watchdog: выключить\n'
+    printf '  7) Откат на last-good\n'
+    printf '  0) Назад\n'
+    read -rp $'\n> ' c
+    case "$c" in
+      1) cmd_ggc show; menu_pause ;;
+      2) cmd_ggc sync; menu_pause ;;
+      3) cmd_ggc update; menu_pause ;;
+      4) cmd_watchdog status; menu_pause ;;
+      5) cmd_watchdog enable; menu_pause ;;
+      6) cmd_watchdog disable; menu_pause ;;
+      7) cmd_rollback; menu_pause ;;
+      0) return ;;
+      *) warn "неверный пункт"; menu_pause ;;
     esac
   done
 }
@@ -898,10 +1038,27 @@ menu_config(){
   sed 's/^/    /' "$CONF" 2>/dev/null
   read -rp $'\nРедактировать? (y/N): ' e
   if [[ "${e:-N}" =~ ^[Yy]$ ]]; then
-    local owner; owner=$(stat -c '%u:%g' "$CONF" 2>/dev/null)
-    "${EDITOR:-nano}" "$CONF"
+    local owner editor candidate
+    owner=$(stat -c '%u:%g' "$CONF" 2>/dev/null || true)
+    editor="${EDITOR:-}"
+    if [[ -z "$editor" ]]; then
+      for candidate in nano vim vi; do
+        if command -v "$candidate" >/dev/null 2>&1; then editor=$candidate; break; fi
+      done
+    fi
+    if [[ -z "$editor" ]]; then
+      err "редактор не найден (установите nano/vim или задайте EDITOR)"
+      return 1
+    fi
+    "$editor" "$CONF"
     [[ -n "$owner" ]] && chown "$owner" "$CONF" 2>/dev/null || true
-    ok "сохранено. Применить: restart"
+    ok "сохранено."
+    read -rp 'Применить изменения сейчас? (y/N): ' r
+    if [[ "${r:-N}" =~ ^[Yy]$ ]]; then
+      "$ROOT/zapretctl" restart
+    else
+      msg "  применить позже: sudo ./zapretctl restart"
+    fi
   fi
 }
 
@@ -918,26 +1075,31 @@ cmd_menu(){
     printf '  4) Перезапустить (restart)\n'
     printf '  5) Выбрать стратегию\n'
     printf '  6) Подобрать стратегию (tune)\n'
-    printf '  7) WARP\n'
-    printf '  8) Автозапуск\n'
-    printf '  9) Диагностика (doctor)\n'
-    printf ' 10) DNS (DoT)\n'
-    printf ' 11) Конфиг\n'
+    printf '  7) Game Filter\n'
+    printf '  8) WARP\n'
+    printf '  9) DNS (DoT)\n'
+    printf ' 10) Автозапуск\n'
+    printf ' 11) GGC / watchdog / откат\n'
+    printf ' 12) Диагностика (doctor)\n'
+    printf ' 13) Конфиг\n'
     printf '  0) Выход\n'
     read -rp $'\n> ' c
     case "$c" in
       1) cmd_status; menu_pause ;;
-      2) MODE=zapret; save_conf; apply_mode; menu_pause ;;
+      2) cmd_start zapret; menu_pause ;;
       3) cmd_stop; menu_pause ;;
       4) cmd_restart; menu_pause ;;
       5) menu_strategy_pick; menu_pause ;;
       6) menu_tune ;;
-      7) menu_warp ;;
-      8) menu_boot ;;
-      9) cmd_doctor; menu_pause ;;
-      10) menu_dns ;;
-      11) menu_config; menu_pause ;;
+      7) menu_gamefilter ;;
+      8) menu_warp ;;
+      9) menu_dns ;;
+      10) menu_boot ;;
+      11) menu_ggc ;;
+      12) cmd_doctor; menu_pause ;;
+      13) menu_config; menu_pause ;;
       0) break ;;
+      *) warn "неверный пункт"; menu_pause ;;
     esac
   done
 }
@@ -954,6 +1116,7 @@ zapretctl — zapret + Cloudflare WARP launcher
   strategy list             список стратегий
   strategy set NAME         выбрать стратегию (с откатом при ошибке)
   strategy auto             подобрать рабочую стратегию
+  gamefilter status|off|tcp|udp|all  Game Filter: порты 1024-65535 для TCP/UDP
   ggc show|sync|update      GGC-ipset: показать/пересобрать/обновить из YouTube
   rollback                  вернуть последнюю рабочую конфигурацию (last-good)
   watchdog status|enable|disable  watchdog сервиса (таймер 60s)
@@ -975,6 +1138,7 @@ case "${1:-}" in
   stop)     shift; cmd_stop "$@" ;;
   restart)  cmd_restart ;;
   strategy) shift; cmd_strategy "$@" ;;
+  gamefilter) shift; cmd_gamefilter "$@" ;;
   ggc)      shift; cmd_ggc "$@" ;;
   rollback) shift; cmd_rollback "$@" ;;
   watchdog) shift; cmd_watchdog "$@" ;;

@@ -1,6 +1,7 @@
 # runtime / личные файлы
 /config
 /results/
+/dist/
 *.bak
 *.bak.*
 *.backup

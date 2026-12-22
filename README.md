@@ -21,7 +21,7 @@ Arch Linux • systemd • NetworkManager + systemd-resolved
 
 <div align="center">
 
-[Быстрый старт](#быстрый-старт) • [Возможности](#возможности) • [Использование](#использование) • [Конфиг](#конфиг) • [Подбор стратегий](#подбор-стратегий-tune) • [GGC-ipset](#ggc-ipset-для-youtube-quic) • [DNS и DoT](#dns-и-dot) • [YouTube и QUIC](#youtube-и-quic) • [Watchdog и откат](#watchdog-и-откат-last-good) • [WARP](#warp) • [Автозагрузка](#автозагрузка) • [Поддержка](#поддержка-и-помощь)
+[Быстрый старт](#быстрый-старт) • [Возможности](#возможности) • [Использование](#использование) • [Конфиг](#конфиг) • [Game Filter](#game-filter-flowseal) • [Подбор стратегий](#подбор-стратегий-tune) • [GGC-ipset](#ggc-ipset-для-youtube-quic) • [DNS и DoT](#dns-и-dot) • [YouTube и QUIC](#youtube-и-quic) • [Steam Workshop](#steam-workshop) • [Watchdog и откат](#watchdog-и-откат-last-good) • [WARP](#warp) • [Автозагрузка](#автозагрузка) • [Разработка и тесты](#разработка-и-тесты) • [Поддержка](#поддержка-и-помощь)
 
 </div>
 
@@ -75,12 +75,14 @@ sudo ./zapretctl menu
   - Режимы: `zapret`, `warp-proxy` (SOCKS5 + zapret), `warp` (полный туннель с откатом), `off`
   - Каталог сервисов и tune-матрица с профилями и пробами TCP/QUIC; tune v2 проверяет GGC через HTTP/3 SABR и умеет откатывать неудачное применение
   - GGC-ipset без правки вендорных списков: ручной `ipset-ggc-user.txt`, автосписок из YouTube и runtime `ipset-ggc.txt`, подставляемый в правила `nfqws`
+  - Game Filter (фича обвязки Flowseal): захват портов `1024-65535` для TCP/UDP с командами `gamefilter` и пунктом меню
   - Watchdog по systemd-таймеру: проверка сервиса/`nfqws`/nftables/YouTube, перезапуск с лимитом и откат на last-good
   - DoT-подсистема с персистом через NetworkManager-dispatcher
   - Практические фиксы RU-сети: user-list доменов и динамический GGC-ipset для YouTube QUIC
+  - Steam Workshop: домены CDN/API Akamai/Steam в user-list, чтобы не оставалась пустая страница
 
 - **Команды**
-  - `status`, `doctor`, `start/stop/restart`, `strategy`, `ggc`, `rollback`, `watchdog`, `warp`, `dns`, `boot`, `tune`, `menu`
+  - `status`, `doctor`, `start/stop/restart`, `strategy`, `gamefilter`, `ggc`, `rollback`, `watchdog`, `warp`, `dns`, `boot`, `tune`, `menu`
   - Проверка состояния сервисов/`nfqws`/WARP и доступности Google/YouTube/Discord
 
 ---
@@ -99,12 +101,13 @@ sudo ./zapretctl start warp          # только WARP (полный тунн�
 sudo ./zapretctl stop                # всё выключить (MODE=off)
 sudo ./zapretctl restart             # применить текущий MODE
 sudo ./zapretctl ggc show            # GGC-списки (ручной/авто/runtime)
+./zapretctl gamefilter status        # режим Game Filter (off/tcp/udp/all)
 sudo ./zapretctl ggc update          # обновить автосписок из YouTube и перезапустить zapret
 sudo ./zapretctl rollback            # вернуть last-good (стратегия/MODE)
 ./zapretctl watchdog status          # состояние watchdog и last-good
 ```
 
-`start`, `stop`, `restart`, `ggc update`, `rollback` и `watchdog enable/disable` требуют root (скрипт сам вызывает `sudo`).
+`start`, `stop`, `restart`, `gamefilter off|tcp|udp|all`, `ggc update`, `rollback` и `watchdog enable/disable` требуют root (скрипт сам вызывает `sudo`).
 
 ### Стратегии
 
@@ -120,7 +123,26 @@ sudo ./zapretctl strategy auto
 sudo ./zapretctl menu
 ```
 
-Пункты: статус, включить/выключить/перезапустить, выбор стратегии, подбор стратегий (tune), WARP, DNS, автозапуск, doctor, редактирование конфига.
+Пункты: статус, включить обход (`start zapret` с сохранением last-good), выключить, перезапустить, выбор стратегии, подбор стратегий (tune с профилями и проверкой YouTube), Game Filter, WARP, DNS, автозапуск, GGC/watchdog/откат, doctor, редактирование конфига (с предложением применить изменения).
+
+---
+
+## Game Filter (Flowseal)
+
+Game Filter расширяет правила `nfqws` на порты `1024-65535` для игр и голосовых сервисов. Это фича обвязки стратегий Flowseal, а не отдельная функция upstream zapret.
+
+```bash
+./zapretctl gamefilter status
+sudo ./zapretctl gamefilter tcp      # 1024-65535 для TCP
+sudo ./zapretctl gamefilter udp      # 1024-65535 для UDP
+sudo ./zapretctl gamefilter all      # 1024-65535 для TCP и UDP
+sudo ./zapretctl gamefilter off      # выключить
+```
+
+- `tcp`/`udp`/`all` подставляют порты в плейсхолдеры `%GameFilterTCP%`/`%GameFilterUDP%` и добавляют соответствующие правила `--filter-*`; отключённый протокол получает dummy-порт `12`, чтобы его правило не пропускало игровой трафик.
+- `off` убирает доп. порты и правила `1024-65535` из разбора стратегии.
+- Режим сразу применяется к активному сервису (с возвратом прежнего при ошибке), отражается в `status` и сохраняется в `config` (`GAMEFILTER_TCP`, `GAMEFILTER_UDP`) и `last-good`.
+- Через zapret пойдёт больше трафика на этих портах — включайте только при необходимости; в меню это пункт **Game Filter**.
 
 ---
 
@@ -138,6 +160,8 @@ ZAPRET_DIR=${ROOT}/engine
 ZAPRET_SERVICE=zapret-engine.service
 ZAPRET_STRATEGY=general_alt11.bat
 ZAPRET_INTERFACE=any                         # или имя интерфейса, напр. eth0
+GAMEFILTER_TCP=false                         # Game Filter: 1024-65535 для TCP
+GAMEFILTER_UDP=false                         # Game Filter: 1024-65535 для UDP
 WARP_MODE=proxy                              # proxy | warp
 WARP_PROXY_PORT=40000
 DOT_RESOLVERS="1.1.1.1#cloudflare-dns.com 1.0.0.1#cloudflare-dns.com"
@@ -206,8 +230,67 @@ sudo ./zapretctl ggc update          # обновить автосписок и 
 - GGC-подсети для QUIC-правил задаются через `engine/user-lists/ipset-ggc-*.txt` (см. [GGC-ipset](#ggc-ipset-для-youtube-quic)); при смене подсетей провайдером/Google обновите `sudo ./zapretctl ggc update` или добавьте диапазон в `ipset-ggc-user.txt`.
 - Если автосписок и ручной список не помогают, можно добавить `googlevideo.com` в `engine/user-lists/list-general-user.txt`.
 
+Для автоматического включения H3 по HTTPS RR в Firefox/Zen:
+
+```js
+user_pref("network.http.http3.enable", true);
+user_pref("network.dns.use_https_rr_as_altsvc", true);
+user_pref("network.trr.mode", 3);
+user_pref("network.trr.uri", "https://cloudflare-dns.com/dns-query");
+user_pref("network.trr.custom_uri", "https://cloudflare-dns.com/dns-query");
+user_pref("network.trr.bootstrapAddress", "104.16.248.249,104.16.249.249");
+user_pref("network.dns.disableIPv6", true);
+```
+
+`network.dns.disableIPv6=true` нужен, если IPv6 у провайдера не работает: иначе браузер сначала пробует QUIC по IPv6, а затем может уйти в заблокированный TCP.
+
+Если провайдер отдаёт локальный GGC-хост, недоступный и по TCP, и по QUIC (например, `188.43.61.*`), можно завернуть такие хосты в WARP через PAC:
+
+```js
+function FindProxyForURL(url, host) {
+  if (host == "googlevideo.com" || dnsDomainIs(host, ".googlevideo.com")) {
+    if (shExpMatch(host, "*sn-ug5onuxaxjvh-n8v6.googlevideo.com") ||
+        shExpMatch(host, "*sn-gxuo03g-ig3l.googlevideo.com")) {
+      return "SOCKS5 127.0.0.1:40000; DIRECT";
+    }
+    var ip = dnsResolve(host);
+    if (ip && !isInNet(ip, "94.24.132.0", "255.255.255.0")) {
+      return "SOCKS5 127.0.0.1:40000; DIRECT";
+    }
+  }
+  return "DIRECT";
+}
+```
+
+```js
+user_pref("network.proxy.type", 2);
+user_pref("network.proxy.autoconfig_url", "file:///home/USER/.config/zen/ggc.pac");
+```
+
+`94.24.132.0/24` замените на рабочий диапазон вашей сети; WARP-прокси должен быть запущен (`sudo ./zapretctl start warp-proxy`).
+
 > [!NOTE]
 > Без QUIC (только TCP) видео RU GGC может не грузиться даже при работающей главной странице YouTube — это ограничение сети/DPI, а не tune-проверки.
+
+---
+
+## Steam Workshop
+
+Если страница мастерской открывается, но список, картинки и JS не загружаются, DPI обычно режет CDN/API Steam:
+
+- `steamcommunity-a.akamaihd.net`
+- `cdn.akamai.steamstatic.com` / `store.akamai.steamstatic.com`
+- `cdn.fastly.steamstatic.com`
+- `steamuserimages-a.akamaihd.net`
+- `api.steampowered.com`
+
+Эти домены добавлены в `engine/user-lists/list-general-user.txt`. После изменения списков перезапустите zapret и **полностью** закройте/откройте Steam:
+
+```bash
+sudo ./zapretctl restart
+```
+
+Если проблема осталась, проверьте прямую доступность CDN через `curl -I https://cdn.akamai.steamstatic.com/...` и сравните с WARP-прокси.
 
 ---
 
@@ -311,6 +394,22 @@ journalctl -u zapret-watchdog.service -n 50 --no-pager
 ```
 
 Удаляет systemd-юниты (включая `warp-proxy-autoconnect.service`), NM-dispatcher/DoT, управляемую запись Proton в `/etc/hosts`. Файлы проекта остаются на месте.
+
+---
+
+## Разработка и тесты
+
+```bash
+make check                 # bash -n + ShellCheck (нужен пакет shellcheck)
+make test                  # sandbox-тесты; локально использует unshare -r -m, в CI — root
+make package               # dist/zapret-linux-manager-<версия>.tar.gz + .sha256
+VERSION=v1.2.0 make package
+```
+
+- `tests/` покрывает GGC (`sync`/`update`/fallback), парсинг всех стратегий и Game Filter, `tune --apply` (успех/откат), watchdog (сеть 1/2, восстановление, откат, лимит 3/час), `zapretctl` (Game Filter, last-good, откат стратегии, `ggc update`). Подробнее — `tests/run.sh`.
+- GitHub Actions: `.github/workflows/ci.yml` проверяет lint/tests/сборку на push в `main` и PR; `.github/workflows/release.yml` по тегу `v*` собирает архив и публикует GitHub Release.
+- В архив не попадают `.git`, `config`, `results`, runtime-состояние (`engine/state`, `conf.env`, GGC auto/runtime) и логи; сборка идёт с фиксированными mtime/владельцем для воспроизводимости.
+- Для shellcheck вне `PATH`: `make check SHELLCHECK=/путь/к/shellcheck`.
 
 ---
 

@@ -5,6 +5,10 @@ ZAPRET_DIR=${ROOT}/engine
 ZAPRET_SERVICE=zapret-engine.service
 ZAPRET_STRATEGY=general_alt11.bat
 ZAPRET_INTERFACE=any
+# Game Filter (Flowseal): порты 1024-65535 для TCP и/или UDP в nfqws.
+# tcp — только TCP, udp — только UDP, true/true — оба; см. zapretctl gamefilter.
+GAMEFILTER_TCP=false
+GAMEFILTER_UDP=false
 WARP_MODE=proxy
 WARP_PROXY_PORT=40000
 # DoT-резолверы (хост#имя_сертификата), через пробел. По умолчанию Cloudflare.
