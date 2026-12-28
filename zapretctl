@@ -1206,6 +1206,71 @@ cmd_dns(){
   esac
 }
 
+# --- PAC для Telegram Web (через WARP SOCKS5) --------------------------------
+PAC_MARKER=engine/state/tg-web.pac
+PAC_DOMAINS="telegram.org t.me telegram.me telesco.pe"
+
+pac_file(){ printf '%s/%s' "$ROOT" "$PAC_MARKER"; }
+
+pac_render(){
+  local host
+  printf '// zapret-linux-manager: Telegram Web via WARP SOCKS5 (127.0.0.1:%s)\n' "$WARP_PROXY_PORT"
+  printf 'function FindProxyForURL(url, host) {\n'
+  for host in $PAC_DOMAINS; do
+    printf '  if (dnsDomainIs(host, ".%s") || host == "%s") return "SOCKS5 127.0.0.1:%s; DIRECT";\n' "$host" "$host" "$WARP_PROXY_PORT"
+  done
+  printf '  return "DIRECT";\n}\n'
+}
+
+pac_write(){
+  ensure_state_dir
+  local f; f=$(pac_file)
+  local tmp; tmp=$(mktemp)
+  pac_render >"$tmp"
+  if [[ -f "$f" ]] && cmp -s "$tmp" "$f"; then
+    rm -f "$tmp"
+    return 0
+  fi
+  mv "$tmp" "$f"
+}
+
+pac_proxy_up(){
+  warp_svc_active || systemctl start warp-svc.service >/dev/null 2>&1 || true
+  WARP_MODE=proxy
+  start_warp
+}
+
+cmd_pac(){
+  local sub=${1:-status} f; f=$(pac_file)
+  case "$sub" in
+    status)
+      if [[ -f "$f" ]]; then ok "PAC: $f"; else warn "PAC: не сгенерирован"; fi
+      if warp_svc_active && warp_connected; then ok "WARP: подключён"; else warn "WARP: не подключён"; fi
+      if grep -q "127.0.0.1:$WARP_PROXY_PORT" <<<"$(ss -ltn 2>/dev/null)"; then
+        ok "SOCKS5: 127.0.0.1:$WARP_PROXY_PORT слушает"
+      else
+        warn "SOCKS5: 127.0.0.1:$WARP_PROXY_PORT не слушает"
+      fi
+      ;;
+    on)
+      need_root pac on
+      pac_proxy_up
+      pac_write
+      ok "PAC готов: $(pac_file)"
+      msg "  укажи в браузере: Настройки → Прокси → PAC URL: file://$(pac_file)"
+      ;;
+    off)
+      need_root pac off
+      rm -f "$f"
+      ok "PAC удалён"
+      ;;
+    path)
+      printf '%s\n' "$f"
+      ;;
+    *) msg "использование: zapretctl pac {status|on|off|path}" ;;
+  esac
+}
+
 cmd_boot_print() {
   cat <<EOF
 [Unit]
@@ -1433,6 +1498,22 @@ menu_dns(){
   done
 }
 
+menu_pac(){
+  while true; do
+    menu_header
+    printf '  PAC: Telegram Web через WARP SOCKS5\n'
+    printf '  1) Статус\n  2) Включить (поднять WARP + PAC)\n  3) Выключить (удалить PAC)\n  4) Путь к PAC\n  0) Назад\n'
+    read -rp $'\n> ' c
+    case "$c" in
+      1) cmd_pac status; menu_pause ;;
+      2) cmd_pac on; menu_pause ;;
+      3) cmd_pac off; menu_pause ;;
+      4) cmd_pac path; menu_pause ;;
+      0) return ;;
+    esac
+  done
+}
+
 menu_boot(){
   while true; do
     menu_header
@@ -1494,10 +1575,11 @@ cmd_menu(){
     printf '  7) Game Filter\n'
     printf '  8) WARP\n'
     printf '  9) DNS (DoT)\n'
-    printf ' 10) Автозапуск\n'
-    printf ' 11) GGC / watchdog / откат\n'
-    printf ' 12) Диагностика (doctor)\n'
-    printf ' 13) Конфиг\n'
+    printf ' 10) PAC (Telegram Web через WARP)\n'
+    printf ' 11) Автозапуск\n'
+    printf ' 12) GGC / watchdog / откат\n'
+    printf ' 13) Диагностика (doctor)\n'
+    printf ' 14) Конфиг\n'
     printf '  0) Выход\n'
     read -rp $'\n> ' c
     case "$c" in
@@ -1510,10 +1592,11 @@ cmd_menu(){
       7) menu_gamefilter ;;
       8) menu_warp ;;
       9) menu_dns ;;
-      10) menu_boot ;;
-      11) menu_ggc ;;
-      12) cmd_doctor; menu_pause ;;
-      13) menu_config; menu_pause ;;
+      10) menu_pac ;;
+      11) menu_boot ;;
+      12) menu_ggc ;;
+      13) cmd_doctor; menu_pause ;;
+      14) menu_config; menu_pause ;;
       0) break ;;
       *) warn "неверный пункт"; menu_pause ;;
     esac
@@ -1538,6 +1621,7 @@ zapretctl — zapret + Cloudflare WARP launcher
   watchdog status|enable|disable  watchdog сервиса (таймер 60s)
   warp status|register|on|proxy|off
   dns status|on|off|test [домен]     DNS-over-TLS (обход подмены DNS)
+  pac status|on|off|path    PAC: Telegram Web через WARP SOCKS5 (автоподъём WARP)
   boot print|status|enable|disable   автозапуск через systemd
   tune [опции]              подбор стратегий по сервисам (см. tune.sh --help)
   diagnose <service> [--json] [--no-warp]  диагностика youtube/steam/dns
@@ -1570,6 +1654,7 @@ case "${1:-}" in
   report)   shift; cmd_report "$@" ;;
   warp)     shift; cmd_warp "$@" ;;
   dns)      shift; cmd_dns "$@" ;;
+  pac)      shift; cmd_pac "$@" ;;
   boot)     shift; cmd_boot "$@" ;;
   tune)     shift; exec "$ROOT/tune.sh" "$@" ;;
   menu)     shift; cmd_menu ;;

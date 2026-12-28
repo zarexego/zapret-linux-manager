@@ -1,5 +1,28 @@
 # Changelog
 
+## v1.3.3 — 2026-12-28
+
+### PAC для Telegram Web через WARP SOCKS5
+
+- Добавлена команда `zapretctl pac status|on|off|path`: генерирует PAC-файл
+  `engine/state/tg-web.pac`, который маршрутизирует Telegram-домены
+  (`*.telegram.org`, `*.t.me`, `*.telegram.me`, `*.telesco.pe`) через
+  `SOCKS5 127.0.0.1:$WARP_PROXY_PORT`, а всё остальное — `DIRECT`.
+- `pac on` автоматически поднимает WARP в режиме proxy (`warp-svc`, `mode proxy`,
+  `proxy port $WARP_PROXY_PORT`, `connect`) при необходимости, затем пишет PAC;
+  генерация идемпотентна — неизменный файл не перезаписывается.
+- `pac status` показывает наличие файла, состояние WARP и прослушивание SOCKS5;
+  `pac path` печатает путь к PAC; `pac off` удаляет файл. Системный прокси не
+  меняется — PAC указывается в браузере вручную.
+- В интерактивное меню добавлен пункт `PAC (Telegram Web через WARP)`.
+
+### Тесты и документация
+
+- Добавлен `tests/test_pac.sh`: пустой статус, `path`, `on` с автоподъёмом WARP
+  и проверкой доменов/fallback `DIRECT`/порта, идемпотентность (mtime),
+  статус после `on`, удаление через `off`.
+- README и ROADMAP обновлены до v1.3.3.
+
 ## v1.3.2 — 2026-12-23
 
 ### VPN-совместимость (Happ/Xray, WireGuard, OpenVPN)

@@ -10,7 +10,7 @@
 Arch Linux • systemd • NetworkManager + systemd-resolved
 
 [![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v1.3.2-blue?style=for-the-badge)](../../releases)
+[![Release](https://img.shields.io/badge/Release-v1.3.3-blue?style=for-the-badge)](../../releases)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%2F%20systemd-important?style=for-the-badge&logo=linux&logoColor=white)](../../)
 [![Stars](https://img.shields.io/github/stars/zarexego/zapret-linux-manager?style=social)](https://github.com/zarexego/zapret-linux-manager/stargazers)
 [![Forks](https://img.shields.io/github/forks/zarexego/zapret-linux-manager?style=social)](https://github.com/zarexego/zapret-linux-manager/network/members)
@@ -370,6 +370,24 @@ sudo ./zapretctl dns off
 - Для `proton.me` можно прописать актуальные IP в `/etc/hosts` вручную (IP зависят от сети и могут устареть).
 - `Telegram` в сетях с IP-блокировкой ходит только через WARP-прокси (`127.0.0.1:40000`). В Telegram: Настройки → Продвинутые → Тип соединения → SOCKS5.
 
+### Telegram Web через PAC + WARP
+
+Если клиент Telegram Desktop работает через SOCKS5, а `web.telegram.org` в браузере
+отваливается (например, при активном стороннем VPN/TUN), заверните только
+Telegram-домены в WARP прокси, не трогая остальной трафик:
+
+```bash
+sudo ./zapretctl pac on       # поднимает WARP proxy (127.0.0.1:40000) и пишет PAC
+./zapretctl pac status        # файл + WARP + прослушивание SOCKS5
+./zapretctl pac path          # путь к файлу (для браузера)
+sudo ./zapretctl pac off      # удалить PAC
+```
+
+PAC отправляет `*.telegram.org`, `*.t.me`, `*.telegram.me`, `*.telesco.pe`
+в `SOCKS5 127.0.0.1:40000`, остальное — `DIRECT`. Укажите PAC-файл в браузере
+(Настройки → Прокси → PAC URL: `file://<путь из pac path>`); системный прокси
+не меняется. `pac on` автоподъём WARP, если прокси ещё не запущен.
+
 </details>
 
 ---
@@ -463,10 +481,10 @@ journalctl -u zapret-vpn-guard.service -n 50 --no-pager
 make check                 # bash -n + ShellCheck (нужен пакет shellcheck)
 make test                  # sandbox-тесты; локально использует unshare -r -m, в CI — root
 make package               # dist/zapret-linux-manager-<версия>.tar.gz + .sha256
-VERSION=v1.3.2 make package
+VERSION=v1.3.3 make package
 ```
 
-- `tests/` покрывает GGC (`sync`/`update`/fallback), парсинг всех стратегий и Game Filter, `tune --apply` (успех/откат), watchdog (сеть 1/2, восстановление, откат, лимит 3/час), `zapretctl` (Game Filter, last-good, откат стратегии, `ggc update`), VPN-автопаузу (детект Happ/Xray `zt*`, `wg*`, `tun*`, пауза/возобновление с гистерезисом, `start` при VPN, watchdog), а также `diagnose`/`advise`/`route`/`report` на фикстурах без сети (плохой GGC, CDN-блок Steam, DNS-подмена, UNKNOWN, откат `route apply`, санитизация отчёта). Подробнее — `tests/run.sh`.
+- `tests/` покрывает GGC (`sync`/`update`/fallback), парсинг всех стратегий и Game Filter, `tune --apply` (успех/откат), watchdog (сеть 1/2, восстановление, откат, лимит 3/час), `zapretctl` (Game Filter, last-good, откат стратегии, `ggc update`), PAC для Telegram Web (генерация, домены, `DIRECT`-fallback, идемпотентность, автоподъём WARP), VPN-автопаузу (детект Happ/Xray `zt*`, `wg*`, `tun*`, пауза/возобновление с гистерезисом, `start` при VPN, watchdog), а также `diagnose`/`advise`/`route`/`report` на фикстурах без сети (плохой GGC, CDN-блок Steam, DNS-подмена, UNKNOWN, откат `route apply`, санитизация отчёта). Подробнее — `tests/run.sh`.
 - GitHub Actions: `.github/workflows/ci.yml` проверяет lint/tests/сборку на push в `main` и PR; `.github/workflows/release.yml` по тегу `v*` собирает архив и публикует GitHub Release.
 - В архив не попадают `.git`, `config`, `results`, runtime-состояние (`engine/state`, `conf.env`, GGC auto/runtime) и логи; сборка идёт с фиксированными mtime/владельцем для воспроизводимости.
 - Для shellcheck вне `PATH`: `make check SHELLCHECK=/путь/к/shellcheck`.
