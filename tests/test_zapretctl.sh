@@ -149,4 +149,40 @@ assert_file_line "$runtime" "203.0.113.0/24" "ggc update: runtime сохранё
 assert_file_line "$conf" "gamefiltertcp=true" "ggc update: Game Filter не сброшен"
 pass "ggc update сохраняет прежний автосписок и перезапускает сервис"
 
+# Регистрация WARP идемпотентна: повторный register не падает с "Old registration".
+write_mock "$mock/warp-cli" '#!/usr/bin/env bash
+case " ${*:-} " in
+  *" registration show "*) exit 0 ;;
+  *" registration delete "*) rm -f "$MOCK/reg.present"; exit 0 ;;
+  *" registration new "*)
+    if [[ -f "$MOCK/reg.present" ]]; then
+      echo "Error: Old registration is still around." >&2
+      exit 1
+    fi
+    touch "$MOCK/reg.present"
+    exit 0 ;;
+esac
+exit 0'
+touch "$MOCK/reg.present"
+
+run_ctl warp register
+assert_eq "$rc" "0" "warp register (уже есть): rc"
+assert_contains "$out" "уже зарегистрирован" "warp register (уже есть): сообщение"
+assert_not_contains "$out" "Old registration" "warp register (уже есть): без ошибки warp-cli"
+pass "warp register идемпотентен при существующей регистрации"
+
+run_ctl warp register --force
+assert_eq "$rc" "0" "warp register --force: rc"
+[[ -f "$MOCK/reg.present" ]] || fail "warp register --force: регистрация не восстановлена"
+assert_contains "$out" "WARP зарегистрирован" "warp register --force: сообщение"
+pass "warp register --force перерегистрирует WARP"
+
+run_ctl warp status
+assert_eq "$rc" "0" "warp status: rc"
+assert_contains "$out" "WARP по шагам" "warp status: заголовок шагов"
+assert_contains "$out" "1/4" "warp status: шаг сервиса"
+assert_contains "$out" "2/4" "warp status: шаг регистрации"
+assert_contains "$out" "4/4" "warp status: шаг соединения"
+pass "warp status показывает шаги сервис/регистрация/режим/соединение"
+
 printf 'zapretctl-тесты пройдены.\n'

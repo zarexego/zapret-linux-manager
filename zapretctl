@@ -1099,14 +1099,40 @@ cmd_warp() {
   local sub=${1:-status}
   case "$sub" in
     status)
-      if warp_svc_active; then ok "warp-svc: active"; else warn "warp-svc: не запущен"; fi
-      if warp_svc_active && warp_registered; then ok "регистрация: есть"; else warn "регистрация: нет"; fi
-      if warp_svc_active && warp_connected; then ok "соединение: подключён"; else warn "соединение: нет"; fi
+      msg "WARP по шагам:"
+      if warp_svc_active; then ok "  1/4 сервис warp-svc: активен"; else warn "  1/4 сервис warp-svc: не запущен (warp register / warp proxy)"; fi
+      if warp_svc_active && warp_registered; then
+        ok "  2/4 регистрация: есть (ключи созданы)"
+      elif warp_svc_active; then
+        warn "  2/4 регистрация: нет (warp register)"
+      else
+        warn "  2/4 регистрация: неизвестна (нужен warp-svc)"
+      fi
+      if warp_svc_active; then
+        local mode
+        mode=$(grep -iE 'Mode:' <<<"$(warp-cli --accept-tos settings 2>/dev/null)" | head -n1 | sed 's/.*Mode:[[:space:]]*//')
+        msg "  3/4 режим: ${mode:-неизвестен} (proxy = SOCKS5, warp = полный туннель)"
+      fi
+      if warp_svc_active && warp_connected; then ok "  4/4 соединение: подключён"; else warn "  4/4 соединение: нет"; fi
       ;;
     register)
       need_root warp register
+      local force=${2:-}
       systemctl start warp-svc.service >/dev/null 2>&1
-      warp-cli --accept-tos registration new && ok "WARP зарегистрирован" || err "регистрация не удалась"
+      if warp_registered && [[ "$force" != "--force" ]]; then
+        ok "WARP уже зарегистрирован (перерегистрация: warp register --force)"
+        return 0
+      fi
+      if [[ "$force" == "--force" ]]; then
+        msg "удаляю старую регистрацию (перерегистрация)..."
+        warp-cli --accept-tos registration delete >/dev/null 2>&1 || true
+      fi
+      if warp-cli --accept-tos registration new; then
+        ok "WARP зарегистрирован"
+      else
+        err "регистрация не удалась"
+        return 1
+      fi
       ;;
     on)
       need_root warp on
@@ -1468,15 +1494,16 @@ menu_warp(){
   while true; do
     menu_header
     printf '  WARP\n'
-    printf '  1) Статус\n  2) Регистрация (--accept-tos)\n  3) Включить (полный туннель)\n'
-    printf '  4) Включить (SOCKS5 прокси)\n  5) Выключить\n  0) Назад\n'
+    printf '  1) Статус\n  2) Регистрация (если нужно)\n  3) Перерегистрация (--force)\n  4) Включить (полный туннель)\n'
+    printf '  5) Включить (SOCKS5 прокси)\n  6) Выключить\n  0) Назад\n'
     read -rp $'\n> ' c
     case "$c" in
       1) cmd_warp status; menu_pause ;;
       2) cmd_warp register; menu_pause ;;
-      3) cmd_warp on; menu_pause ;;
-      4) cmd_warp proxy; menu_pause ;;
-      5) cmd_warp off; menu_pause ;;
+      3) cmd_warp register --force; menu_pause ;;
+      4) cmd_warp on; menu_pause ;;
+      5) cmd_warp proxy; menu_pause ;;
+      6) cmd_warp off; menu_pause ;;
       0) return ;;
     esac
   done
