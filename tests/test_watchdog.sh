@@ -52,6 +52,8 @@ exit 1'
 write_mock "$mock/nft" '#!/usr/bin/env bash
 [[ "${1:-}" == "list" && -f "$MOCK/core.active" ]] && exit 0
 exit 1'
+write_mock "$mock/ip" '#!/usr/bin/env bash
+exit 0'
 write_mock "$mock/curl" '#!/usr/bin/env bash
 if [[ -f "$MOCK/network.ok" ]]; then printf "200"; else printf "000"; fi
 exit 0'

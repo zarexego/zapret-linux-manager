@@ -10,7 +10,7 @@
 Arch Linux • systemd • NetworkManager + systemd-resolved
 
 [![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v1.3.1-blue?style=for-the-badge)](../../releases)
+[![Release](https://img.shields.io/badge/Release-v1.3.2-blue?style=for-the-badge)](../../releases)
 [![Platform](https://img.shields.io/badge/Platform-Linux%20%2F%20systemd-important?style=for-the-badge&logo=linux&logoColor=white)](../../)
 [![Stars](https://img.shields.io/github/stars/zarexego/zapret-linux-manager?style=social)](https://github.com/zarexego/zapret-linux-manager/stargazers)
 [![Forks](https://img.shields.io/github/forks/zarexego/zapret-linux-manager?style=social)](https://github.com/zarexego/zapret-linux-manager/network/members)
@@ -21,7 +21,7 @@ Arch Linux • systemd • NetworkManager + systemd-resolved
 
 <div align="center">
 
-[Быстрый старт](#быстрый-старт) • [Возможности](#возможности) • [Использование](#использование) • [Конфиг](#конфиг) • [Game Filter](#game-filter-flowseal) • [Подбор стратегий](#подбор-стратегий-tune) • [GGC-ipset](#ggc-ipset-для-youtube-quic) • [DNS и DoT](#dns-и-dot) • [YouTube и QUIC](#youtube-и-quic) • [Steam Workshop](#steam-workshop) • [Диагностика и маршрут](#диагностика-и-маршрут-service-doctor) • [Watchdog и откат](#watchdog-и-откат-last-good) • [WARP](#warp) • [Автозагрузка](#автозагрузка) • [Разработка и тесты](#разработка-и-тесты) • [Roadmap](ROADMAP.md) • [Поддержка](#поддержка-и-помощь)
+[Быстрый старт](#быстрый-старт) • [Возможности](#возможности) • [Использование](#использование) • [Конфиг](#конфиг) • [Game Filter](#game-filter-flowseal) • [Подбор стратегий](#подбор-стратегий-tune) • [GGC-ipset](#ggc-ipset-для-youtube-quic) • [DNS и DoT](#dns-и-dot) • [YouTube и QUIC](#youtube-и-quic) • [Steam Workshop](#steam-workshop) • [Диагностика и маршрут](#диагностика-и-маршрут-service-doctor) • [Watchdog и откат](#watchdog-и-откат-last-good) • [WARP](#warp) • [VPN и Happ](#vpn-и-happ) • [Автозагрузка](#автозагрузка) • [Разработка и тесты](#разработка-и-тесты) • [Roadmap](ROADMAP.md) • [Поддержка](#поддержка-и-помощь)
 
 </div>
 
@@ -70,11 +70,12 @@ sudo ./zapretctl menu
 ## Возможности
 
 - **Чем отличается от upstream**
-  - Надстройка, а не форк: `nfqws` и стратегии вендорены в `engine/` (MIT), наш код — `zapretctl`, `tune.sh`, `engine/service.sh`, `engine/ggc.sh` и `engine/watchdog.sh`
+  - Надстройка, а не форк: `nfqws` и стратегии вендорены в `engine/` (MIT), наш код — `zapretctl`, `tune.sh`, `engine/service.sh`, `engine/ggc.sh`, `engine/watchdog.sh` и `engine/vpn-guard.sh`
   - Linux-нативная интеграция: systemd-юниты, автозапуск, NM-dispatcher, systemd-resolved
   - Режимы: `zapret`, `warp-proxy` (SOCKS5 + zapret), `warp` (полный туннель с откатом), `off`
   - Каталог сервисов и tune-матрица с профилями и пробами TCP/QUIC; tune v2 проверяет GGC через HTTP/3 SABR и умеет откатывать неудачное применение
   - Service Doctor: многослойная диагностика YouTube/Steam/DNS (DNS против DoH, TCP/TLS/HTTP, QUIC, реальные GGC/CDN-объекты и путь через WARP) с вердиктом, уверенностью и рекомендацией
+  - VPN-совместимость (Happ/Xray, WireGuard, OpenVPN и др.): автопауза zapret при активном VPN-туннеле и автоматическое возобновление после отключения — без зависания DNS/сети
   - Smart Route: `route plan/apply` применяет минимальный профиль (`direct`/`zapret`/`warp-proxy`/`warp`/DoT) с подтверждением и откатом на `last-good`; `report` собирает санитизированный архив для issue
   - GGC-ipset без правки вендорных списков: ручной `ipset-ggc-user.txt`, автосписок из YouTube и runtime `ipset-ggc.txt`, подставляемый в правила `nfqws`
   - Game Filter (фича обвязки Flowseal): захват портов `1024-65535` для TCP/UDP с командами `gamefilter` и пунктом меню
@@ -172,11 +173,12 @@ WARP_MODE=proxy                              # proxy | warp
 WARP_PROXY_PORT=40000
 DOT_RESOLVERS="1.1.1.1#cloudflare-dns.com 1.0.0.1#cloudflare-dns.com"
 DNS_BLOCKED_IP=78.29.1.40                    # заглушка DNS вашего провайдера
+VPN_AUTOPAUSE=true                           # автопауза zapret при активном VPN/TUN
 ```
 
 Перед каждым стартом `engine/user-lists/*.txt` синхронизируются в `engine/zapret-latest/lists/` — правьте user-lists в `engine/user-lists/`. GGC-списки собираются через `engine/ggc.sh` (см. [GGC-ipset](#ggc-ipset-для-youtube-quic)).
 
-Состояние (генерируется, в git не входит): `engine/state/last-good.conf`, `engine/state/tune.lock`, `engine/state/yt-probe.url`, счётчики watchdog и `engine/user-lists/ipset-ggc-auto.txt`.
+Состояние (генерируется, в git не входит): `engine/state/last-good.conf`, `engine/state/tune.lock`, `engine/state/yt-probe.url`, `engine/state/vpn-pause.env`, счётчики watchdog и `engine/user-lists/ipset-ggc-auto.txt`.
 
 </details>
 
@@ -343,6 +345,7 @@ sudo ./zapretctl rollback            # вручную вернуть last-good
 - Если перезапуск не помог и текущие strategy/interface отличаются от last-good, watchdog вызывает `zapretctl rollback --quiet`.
 - `last-good` обновляется после успешного `start/restart`, `strategy set/auto`, `ggc update` и успешного `tune --apply`; перед рискованным применением сохраняется предыдущее рабочее состояние.
 - `engine/state/watchdog.*` хранит счётчики/время последней удачной проверки; логи — `journalctl -u zapret-watchdog.service` (и `.timer`).
+- При активном VPN `watchdog` не перезапускает zapret: паузой управляет `zapret-vpn-guard.timer` (см. [VPN и Happ](#vpn-и-happ)).
 
 ---
 
@@ -391,6 +394,23 @@ curl --socks5-hostname 127.0.0.1:40000 https://proton.me/
 
 ---
 
+## VPN и Happ (автопауза)
+
+При активном стороннем VPN/TUN (`Happ/Xray`, WireGuard, OpenVPN, Tailscale, ZeroTier и др.) `zapret` автоматически ставится на паузу, чтобы очереди `nfqws` не конфликтовали с VPN и не зависали DNS/сеть. `MODE` и стратегия в `config` сохраняются; после отключения VPN движок возобновляется сам.
+
+- Детект идёт по `default`/split-default маршрутам (`0.0.0.0/1`, `128.0.0.0/1`, IPv6-аналоги) через TUN/TAP/WireGuard-подобные интерфейсы: `tun*`, `utun*`, `wg*`, `zt*` (Happ/ZeroTier), `tailscale*`, `ppp*`, `happ*` и др.
+- `zapret-vpn-guard.timer` проверяет состояние каждые 10 секунд; `watchdog` дополнительно не перезапускает zapret при активной VPN-паузе.
+- `start zapret` при уже активном VPN сразу создаёт паузу и не поднимает движок. `status`/`route status` показывают причину паузы (`engine/state/vpn-pause.env`).
+- Возобновление после отключения VPN требует двух чистых проверок подряд (гистерезис ~20 секунд), чтобы не было ложного старта при переподключении.
+- Отключить автопаузу: `VPN_AUTOPAUSE=false` в `config`.
+- `zapret-vpn-guard.timer` устанавливается через `boot enable`/`watchdog enable`; после обновления из git выполните `sudo ./zapretctl boot enable` (или `watchdog enable`).
+
+```bash
+journalctl -u zapret-vpn-guard.service -n 50 --no-pager
+```
+
+---
+
 ## Автозагрузка
 
 ```bash
@@ -402,7 +422,7 @@ sudo ./zapretctl boot disable
 
 `zapretctl.service` при загрузке выполняет `zapretctl restart` (применяет текущий `MODE` из `config`), при остановке — `zapretctl stop --keep-mode`.
 
-`boot enable` также устанавливает и запускает `zapret-watchdog.timer` (проверка каждые 60s); `boot disable` отключает таймер и удаляет его юниты.
+`boot enable` также устанавливает и запускает `zapret-watchdog.timer` (проверка каждые 60s) и `zapret-vpn-guard.timer` (VPN-автопауза каждые 10s); `boot disable` отключает таймеры и удаляет их юниты.
 
 <details>
 <summary>Логи и статус systemd</summary>
@@ -416,6 +436,9 @@ journalctl -u zapret-engine.service -n 50 --no-pager
 
 systemctl status zapret-watchdog.timer
 journalctl -u zapret-watchdog.service -n 50 --no-pager
+
+systemctl status zapret-vpn-guard.timer
+journalctl -u zapret-vpn-guard.service -n 50 --no-pager
 ```
 
 </details>
@@ -428,7 +451,7 @@ journalctl -u zapret-watchdog.service -n 50 --no-pager
 ./uninstall.sh
 ```
 
-Удаляет systemd-юниты (включая `warp-proxy-autoconnect.service`), NM-dispatcher/DoT, управляемую запись Proton в `/etc/hosts`. Файлы проекта остаются на месте.
+Удаляет systemd-юниты (включая `warp-proxy-autoconnect.service`, `zapret-watchdog.*`, `zapret-vpn-guard.*`), NM-dispatcher/DoT, управляемую запись Proton в `/etc/hosts`. Файлы проекта остаются на месте.
 
 ---
 
@@ -440,10 +463,10 @@ journalctl -u zapret-watchdog.service -n 50 --no-pager
 make check                 # bash -n + ShellCheck (нужен пакет shellcheck)
 make test                  # sandbox-тесты; локально использует unshare -r -m, в CI — root
 make package               # dist/zapret-linux-manager-<версия>.tar.gz + .sha256
-VERSION=v1.3.1 make package
+VERSION=v1.3.2 make package
 ```
 
-- `tests/` покрывает GGC (`sync`/`update`/fallback), парсинг всех стратегий и Game Filter, `tune --apply` (успех/откат), watchdog (сеть 1/2, восстановление, откат, лимит 3/час), `zapretctl` (Game Filter, last-good, откат стратегии, `ggc update`), а также `diagnose`/`advise`/`route`/`report` на фикстурах без сети (плохой GGC, CDN-блок Steam, DNS-подмена, UNKNOWN, откат `route apply`, санитизация отчёта). Подробнее — `tests/run.sh`.
+- `tests/` покрывает GGC (`sync`/`update`/fallback), парсинг всех стратегий и Game Filter, `tune --apply` (успех/откат), watchdog (сеть 1/2, восстановление, откат, лимит 3/час), `zapretctl` (Game Filter, last-good, откат стратегии, `ggc update`), VPN-автопаузу (детект Happ/Xray `zt*`, `wg*`, `tun*`, пауза/возобновление с гистерезисом, `start` при VPN, watchdog), а также `diagnose`/`advise`/`route`/`report` на фикстурах без сети (плохой GGC, CDN-блок Steam, DNS-подмена, UNKNOWN, откат `route apply`, санитизация отчёта). Подробнее — `tests/run.sh`.
 - GitHub Actions: `.github/workflows/ci.yml` проверяет lint/tests/сборку на push в `main` и PR; `.github/workflows/release.yml` по тегу `v*` собирает архив и публикует GitHub Release.
 - В архив не попадают `.git`, `config`, `results`, runtime-состояние (`engine/state`, `conf.env`, GGC auto/runtime) и логи; сборка идёт с фиксированными mtime/владельцем для воспроизводимости.
 - Для shellcheck вне `PATH`: `make check SHELLCHECK=/путь/к/shellcheck`.

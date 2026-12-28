@@ -1,5 +1,37 @@
 # Changelog
 
+## v1.3.2 — 2026-12-23
+
+### VPN-совместимость (Happ/Xray, WireGuard, OpenVPN)
+
+- Добавлен `engine/vpn-guard.sh`: определяет активный сторонний VPN/TUN по
+  `default`/split-default маршрутам (`0.0.0.0/1`, `128.0.0.0/1` и IPv6-аналоги)
+  через TUN/TAP/WireGuard-подобные интерфейсы (`tun*`, `utun*`, `wg*`, `zt*` для
+  Happ/ZeroTier, `tailscale*`, `ppp*`, `happ*` и др.).
+- При активном VPN zapret автоматически ставится на паузу: останавливается
+  `zapret-engine.service`, очищаются правила nftables и `nfqws`, при этом
+  `MODE`/стратегия в `config` сохраняются. `start zapret` при уже активном VPN
+  сразу создаёт паузу и не поднимает движок.
+- После отключения VPN zapret возобновляется автоматически (через
+  `zapretctl restart`) после двух чистых проверок подряд (гистерезис ~20с);
+  состояние паузы хранится в `engine/state/vpn-pause.env`.
+- Добавлен `zapret-vpn-guard.timer` (проверка каждые 10с), устанавливается через
+  `boot enable`/`watchdog enable`; `watchdog` уважает VPN-паузу и не
+  перезапускает zapret поверх VPN.
+- Новый ключ `config`: `VPN_AUTOPAUSE=true` (можно отключить `false`).
+  `status`/`route status` показывают причину паузы и активный VPN-интерфейс;
+  `doctor` проверяет `vpn-guard.sh` и предупреждает о VPN.
+
+### Тесты и документация
+
+- Добавлен `tests/test_vpn.sh`: детект Happ/ZT (`ztpp6mfwyb`), `wg0`, `tun0`,
+  автопауза/повторная пауза, уважение watchdog, возобновление с гистерезисом,
+  `start` при VPN и `VPN_AUTOPAUSE=false`.
+- `tests/test_zapretctl.sh`, `test_watchdog.sh`, `test_tune.sh`,
+  `test_diagnose.sh` изолированы mock-`ip`; `install.sh`, `uninstall.sh`,
+  `scripts/package.sh`, `config.example`, README и ROADMAP обновлены до v1.3.2.
+
+
 ## v1.3.1 — 2026-12-22
 
 ### Исправления после live smoke-test

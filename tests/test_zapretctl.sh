@@ -51,6 +51,8 @@ fi
 exit 1'
 write_mock "$mock/curl" '#!/usr/bin/env bash
 exit 1'
+write_mock "$mock/ip" '#!/usr/bin/env bash
+exit 0'
 write_mock "$mock/install" '#!/usr/bin/env bash
 exit 0'
 write_mock "$mock/sleep" '#!/usr/bin/env bash

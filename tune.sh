@@ -31,7 +31,7 @@ GAMEFILTER_TCP="${GAMEFILTER_TCP:-false}"
 GAMEFILTER_UDP="${GAMEFILTER_UDP:-false}"
 
 CURL_HTTP3=0
-if curl --version 2>/dev/null | grep -qiE 'HTTP3|ngtcp2|nghttp3'; then CURL_HTTP3=1; fi
+if grep -qiE 'HTTP3|ngtcp2|nghttp3' <<<"$(curl --version 2>/dev/null)"; then CURL_HTTP3=1; fi
 YT_PROBE_VIDEO_ID="${ZAPRET_GGC_VIDEO_ID:-jNQXAC9IVRw}"
 UA_BROWSER='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36'
 STATE_DIR="$ROOT/engine/state"

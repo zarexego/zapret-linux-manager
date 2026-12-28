@@ -38,12 +38,15 @@ WARP_MODE=proxy
 WARP_PROXY_PORT=40000
 DOT_RESOLVERS="1.1.1.1#cloudflare-dns.com 1.0.0.1#cloudflare-dns.com"
 DNS_BLOCKED_IP=78.29.1.40
+VPN_AUTOPAUSE=true
 
 BOOT_UNIT=/etc/systemd/system/zapretctl.service
 ENGINE_UNIT=/etc/systemd/system/zapret-engine.service
 WARP_PROXY_UNIT=/etc/systemd/system/warp-proxy-autoconnect.service
 WATCHDOG_SERVICE_UNIT=/etc/systemd/system/zapret-watchdog.service
 WATCHDOG_TIMER_UNIT=/etc/systemd/system/zapret-watchdog.timer
+VPN_GUARD_SERVICE_UNIT=/etc/systemd/system/zapret-vpn-guard.service
+VPN_GUARD_TIMER_UNIT=/etc/systemd/system/zapret-vpn-guard.timer
 LEGACY_SERVICE=zapret_discord_youtube.service
 
 # --- оформление ------------------------------------------------------------
@@ -80,12 +83,14 @@ load_conf() {
       WARP_PROXY_PORT) WARP_PROXY_PORT="$v" ;;
       DOT_RESOLVERS) DOT_RESOLVERS="$v" ;;
       DNS_BLOCKED_IP) DNS_BLOCKED_IP="$v" ;;
+      VPN_AUTOPAUSE) VPN_AUTOPAUSE="$v" ;;
     esac
   done <"$CONF"
   case "$MODE" in zapret|warp|warp-proxy|off) ;; *) die "config: неверный MODE='$MODE'" ;; esac
   case "$GAMEFILTER_TCP" in true|false) ;; *) die "config: GAMEFILTER_TCP должен быть true/false" ;; esac
   case "$GAMEFILTER_UDP" in true|false) ;; *) die "config: GAMEFILTER_UDP должен быть true/false" ;; esac
   case "$WARP_MODE" in proxy|warp) ;; *) die "config: неверный WARP_MODE='$WARP_MODE'" ;; esac
+  case "$VPN_AUTOPAUSE" in true|false) ;; *) die "config: VPN_AUTOPAUSE должен быть true/false" ;; esac
   [[ "$WARP_PROXY_PORT" =~ ^[0-9]+$ ]] || die "config: WARP_PROXY_PORT не число"
   [[ "$ZAPRET_SERVICE" =~ ^[A-Za-z0-9_.@-]+$ ]] || die "config: неверный ZAPRET_SERVICE"
   [[ "$ZAPRET_STRATEGY" =~ ^[A-Za-z0-9_.-]+$ ]] || die "config: неверный ZAPRET_STRATEGY"
@@ -120,6 +125,7 @@ WARP_MODE=$WARP_MODE
 WARP_PROXY_PORT=$WARP_PROXY_PORT
 DOT_RESOLVERS="$DOT_RESOLVERS"
 DNS_BLOCKED_IP=$DNS_BLOCKED_IP
+VPN_AUTOPAUSE=$VPN_AUTOPAUSE
 EOF
 }
 
@@ -127,7 +133,7 @@ EOF
 zapret_active()  { systemctl is-active --quiet "$ZAPRET_SERVICE" 2>/dev/null; }
 warp_svc_active(){ systemctl is-active --quiet warp-svc.service 2>/dev/null; }
 warp_registered(){ warp-cli --accept-tos registration show >/dev/null 2>&1; }
-warp_connected() { warp-cli --accept-tos status 2>/dev/null | grep -qi 'Connected'; }
+warp_connected() { grep -qi 'Connected' <<<"$(warp-cli --accept-tos status 2>/dev/null)"; }
 
 probe() { local c; c=$(curl -sS -m 8 -o /dev/null -w '%{http_code}' "$1" 2>/dev/null); printf '%s' "${c:-000}"; }
 is_up() { [[ "$1" =~ ^(2|3) ]]; }
@@ -268,7 +274,23 @@ EOF
   systemctl enable warp-proxy-autoconnect.service >/dev/null 2>&1 || true
 }
 
+vpn_guard_detect(){
+  [[ -f "$ZAPRET_DIR/vpn-guard.sh" ]] || return 1
+  ZAPRETCTL_CONF="$CONF" bash "$ZAPRET_DIR/vpn-guard.sh" detect 2>/dev/null
+}
+
+vpn_pause_file(){ printf '%s/vpn-pause.env' "$STATE_DIR"; }
+
 start_zapret() {
+  if [[ "$VPN_AUTOPAUSE" == true && -f "$ZAPRET_DIR/vpn-guard.sh" ]]; then
+    local vpn
+    if vpn=$(vpn_guard_detect); then
+      ZAPRETCTL_CONF="$CONF" bash "$ZAPRET_DIR/vpn-guard.sh" pause "$vpn" >/dev/null 2>&1 || true
+      ok "zapret на паузе: активен VPN ($vpn) — возобновится после отключения"
+      return 0
+    fi
+  fi
+  rm -f "$(vpn_pause_file)"
   ensure_engine_unit
   sync_user_lists
   if [[ "$ZAPRET_SERVICE" != "$LEGACY_SERVICE" ]] && systemctl is-active --quiet "$LEGACY_SERVICE" 2>/dev/null; then
@@ -289,6 +311,7 @@ start_zapret() {
 
 stop_zapret() {
   systemctl stop "$ZAPRET_SERVICE" >/dev/null 2>&1 || true
+  rm -f "$(vpn_pause_file)"
   ok "zapret остановлен"
 }
 
@@ -362,8 +385,17 @@ apply_mode() {
 cmd_status() {
   hdr "zapret-linux-manager: статус"
   msg "конфиг: $CONF  (MODE=$MODE)"
+  local vpn_now="" paused=0 pvpn="" pf
+  pf=$(vpn_pause_file)
+  if [[ -f "$pf" ]]; then
+    paused=1
+    pvpn=$(state_get "$pf" VPN)
+  fi
+  if vpn_now=$(vpn_guard_detect); then :; else vpn_now=""; fi
 
-  if zapret_active; then
+  if (( paused )); then
+    warn "zapret: на автопаузе из-за VPN (${pvpn:-?}) — возобновится автоматически"
+  elif zapret_active; then
     ok "zapret service ($ZAPRET_SERVICE): active"
   else
     local _st; _st=$(systemctl is-active "$ZAPRET_SERVICE" 2>/dev/null || true); _st=${_st:-unknown}
@@ -372,7 +404,22 @@ cmd_status() {
       warn "активен старый движок ($LEGACY_SERVICE) — миграция: sudo ./zapretctl boot enable"
     fi
   fi
-  if pgrep -x nfqws >/dev/null; then ok "nfqws: pid $(pgrep -x nfqws | tr '\n' ' ')"; else err "nfqws: не запущен"; fi
+  if (( paused )); then
+    if pgrep -x nfqws >/dev/null; then warn "nfqws: запущен несмотря на паузу"; else msg "  nfqws: остановлен на паузе"; fi
+  elif pgrep -x nfqws >/dev/null; then
+    ok "nfqws: pid $(pgrep -x nfqws | tr '\n' ' ')"
+  else
+    err "nfqws: не запущен"
+  fi
+  if [[ -n "$vpn_now" ]]; then
+    if [[ "$VPN_AUTOPAUSE" == true ]]; then
+      warn "VPN: активен ($vpn_now) — zapret на автопаузе"
+    else
+      warn "VPN: активен ($vpn_now) — VPN_AUTOPAUSE=false"
+    fi
+  elif (( paused )); then
+    msg "  VPN: не обнаружен — ожидаю возобновления zapret"
+  fi
   msg "  strategy=$ZAPRET_STRATEGY  iface=$ZAPRET_INTERFACE  gamefilter=$(gamefilter_mode) (TCP=$GAMEFILTER_TCP, UDP=$GAMEFILTER_UDP)"
   if [[ -s "$ZAPRET_DIR/zapret-latest/lists/ipset-ggc.txt" ]]; then
     local ggc_n; ggc_n=$(grep -vcE '^[[:space:]]*(#|$)' "$ZAPRET_DIR/zapret-latest/lists/ipset-ggc.txt" 2>/dev/null || true)
@@ -381,6 +428,7 @@ cmd_status() {
     warn "GGC-ipset: runtime-список пуст (zapretctl ggc update)"
   fi
   if systemctl is-active --quiet zapret-watchdog.timer 2>/dev/null; then ok "watchdog: active"; else warn "watchdog: не active"; fi
+  if systemctl is-active --quiet zapret-vpn-guard.timer 2>/dev/null; then ok "vpn-guard: active"; else warn "vpn-guard: не active"; fi
 
   if warp_svc_active; then ok "warp-svc: active"; else warn "warp-svc: не запущен"; fi
   if warp_svc_active; then
@@ -403,13 +451,28 @@ cmd_doctor() {
   if [[ -x "$ZAPRET_DIR/nfqws" ]]; then ok "nfqws: $ZAPRET_DIR/nfqws"; else err "nfqws: нет ($ZAPRET_DIR/nfqws)"; fail=1; fi
   if [[ -d "$ZAPRET_DIR/zapret-latest" ]]; then ok "стратегии: $ZAPRET_DIR/zapret-latest"; else err "нет каталога стратегий"; fail=1; fi
   if [[ -f "$ZAPRET_DIR/zapret-latest/$ZAPRET_STRATEGY" ]]; then ok "стратегия найдена: $ZAPRET_STRATEGY"; else err "стратегия не найдена: $ZAPRET_STRATEGY"; fail=1; fi
-  if [[ -f "$ZAPRET_DIR/ggc.sh" && -f "$ZAPRET_DIR/watchdog.sh" ]]; then ok "ggc.sh/watchdog.sh: на месте"; else err "нет engine/ggc.sh или engine/watchdog.sh"; fail=1; fi
-  if curl --version 2>/dev/null | grep -qiE 'HTTP3|ngtcp2|nghttp3'; then ok "curl: HTTP/3 поддержан"; else warn "curl: без HTTP/3 — QUIC-пробы tune будут пропущены"; fi
+  if [[ -f "$ZAPRET_DIR/ggc.sh" && -f "$ZAPRET_DIR/watchdog.sh" && -f "$ZAPRET_DIR/vpn-guard.sh" ]]; then
+    ok "ggc.sh/watchdog.sh/vpn-guard.sh: на месте"
+  else
+    err "нет engine/ggc.sh, engine/watchdog.sh или engine/vpn-guard.sh"
+    fail=1
+  fi
+  if grep -qiE 'HTTP3|ngtcp2|nghttp3' <<<"$(curl --version 2>/dev/null)"; then ok "curl: HTTP/3 поддержан"; else warn "curl: без HTTP/3 — QUIC-пробы tune будут пропущены"; fi
 
   if [[ "$ZAPRET_INTERFACE" != any ]]; then
     if ip link show "$ZAPRET_INTERFACE" >/dev/null 2>&1; then ok "интерфейс: $ZAPRET_INTERFACE"; else err "интерфейс не существует: $ZAPRET_INTERFACE"; fail=1; fi
   else
     msg "  интерфейс: any"
+  fi
+  local vpn_now
+  if vpn_now=$(vpn_guard_detect); then
+    if [[ "$VPN_AUTOPAUSE" == true ]]; then
+      warn "VPN: активен ($vpn_now) — zapret автоматически на паузе"
+    else
+      warn "VPN: активен ($vpn_now) — VPN_AUTOPAUSE=false"
+    fi
+  else
+    ok "VPN: активный туннель не обнаружен"
   fi
 
   hdr "доступность"
@@ -636,6 +699,34 @@ WantedBy=timers.target
 EOF
 }
 
+vpn_guard_service_content(){
+  cat <<EOF
+[Unit]
+Description=zapret-linux-manager VPN auto-pause guard
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env bash "$ROOT/engine/vpn-guard.sh" sync
+EOF
+}
+
+vpn_guard_timer_content(){
+  cat <<EOF
+[Unit]
+Description=zapret-linux-manager VPN auto-pause guard timer
+
+[Timer]
+OnBootSec=15
+OnUnitActiveSec=10
+AccuracySec=2s
+Unit=zapret-vpn-guard.service
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
 cmd_watchdog() {
   local sub=${1:-status}
   case "$sub" in
@@ -647,10 +738,20 @@ cmd_watchdog() {
       fi
       if systemctl is-enabled --quiet zapret-watchdog.timer 2>/dev/null; then ok "timer: enabled"; else warn "timer: disabled"; fi
       if systemctl is-active --quiet zapret-watchdog.timer 2>/dev/null; then ok "timer: active"; else warn "timer: не active"; fi
+      if [[ -f "$VPN_GUARD_SERVICE_UNIT" && -f "$VPN_GUARD_TIMER_UNIT" ]]; then
+        ok "vpn-guard units: $VPN_GUARD_SERVICE_UNIT, $VPN_GUARD_TIMER_UNIT"
+      else
+        warn "units vpn-guard не установлены"
+      fi
+      if systemctl is-enabled --quiet zapret-vpn-guard.timer 2>/dev/null; then ok "vpn-guard timer: enabled"; else warn "vpn-guard timer: disabled"; fi
+      if systemctl is-active --quiet zapret-vpn-guard.timer 2>/dev/null; then ok "vpn-guard timer: active"; else warn "vpn-guard timer: не active"; fi
       if [[ -f "$STATE_DIR/last-good.conf" ]]; then
         msg "  last-good: strategy=$(state_get "$STATE_DIR/last-good.conf" ZAPRET_STRATEGY) MODE=$(state_get "$STATE_DIR/last-good.conf" MODE)"
       else
         warn "last-good ещё не сохранён"
+      fi
+      if [[ -f "$(vpn_pause_file)" ]]; then
+        msg "  VPN-пауза: $(state_get "$(vpn_pause_file)" VPN) (с $(state_get "$(vpn_pause_file)" SINCE))"
       fi
       ;;
     enable)
@@ -658,12 +759,16 @@ cmd_watchdog() {
       mkdir -p /etc/systemd/system
       watchdog_service_content >"$WATCHDOG_SERVICE_UNIT"
       watchdog_timer_content >"$WATCHDOG_TIMER_UNIT"
-      chmod 0644 "$WATCHDOG_SERVICE_UNIT" "$WATCHDOG_TIMER_UNIT"
+      vpn_guard_service_content >"$VPN_GUARD_SERVICE_UNIT"
+      vpn_guard_timer_content >"$VPN_GUARD_TIMER_UNIT"
+      chmod 0644 "$WATCHDOG_SERVICE_UNIT" "$WATCHDOG_TIMER_UNIT" \
+        "$VPN_GUARD_SERVICE_UNIT" "$VPN_GUARD_TIMER_UNIT"
       systemctl daemon-reload
-      if systemctl enable --now zapret-watchdog.timer >/dev/null 2>&1; then
+      if systemctl enable --now zapret-watchdog.timer zapret-vpn-guard.timer >/dev/null 2>&1; then
         ok "watchdog включён (проверка каждые 60s)"
+        ok "vpn-guard включён (автопауза при VPN, проверка каждые 10s)"
       else
-        err "не удалось включить zapret-watchdog.timer"
+        err "не удалось включить zapret-watchdog.timer/zapret-vpn-guard.timer"
         return 1
       fi
       ;;
@@ -671,9 +776,12 @@ cmd_watchdog() {
       need_root watchdog disable
       systemctl disable --now zapret-watchdog.timer >/dev/null 2>&1 || true
       systemctl stop zapret-watchdog.service >/dev/null 2>&1 || true
-      rm -f "$WATCHDOG_SERVICE_UNIT" "$WATCHDOG_TIMER_UNIT"
+      systemctl disable --now zapret-vpn-guard.timer >/dev/null 2>&1 || true
+      systemctl stop zapret-vpn-guard.service >/dev/null 2>&1 || true
+      rm -f "$WATCHDOG_SERVICE_UNIT" "$WATCHDOG_TIMER_UNIT" \
+            "$VPN_GUARD_SERVICE_UNIT" "$VPN_GUARD_TIMER_UNIT"
       systemctl daemon-reload
-      ok "watchdog выключен"
+      ok "watchdog и vpn-guard выключены"
       ;;
     *) msg "использование: zapretctl watchdog {status|enable|disable}" ;;
   esac
@@ -901,7 +1009,13 @@ cmd_route() {
   case "$sub" in
     status)
       hdr "route status"
-      if zapret_active; then msg "  zapret: active ($ZAPRET_SERVICE)"; else msg "  zapret: inactive ($ZAPRET_SERVICE)"; fi
+      if [[ -f "$(vpn_pause_file)" ]]; then
+        msg "  zapret: paused by VPN (${ZAPRET_SERVICE}, VPN=$(state_get "$(vpn_pause_file)" VPN))"
+      elif zapret_active; then
+        msg "  zapret: active ($ZAPRET_SERVICE)"
+      else
+        msg "  zapret: inactive ($ZAPRET_SERVICE)"
+      fi
       if pgrep -x nfqws >/dev/null 2>&1; then msg "  nfqws: running"; else msg "  nfqws: not running"; fi
       msg "  MODE=$MODE WARP_MODE=$WARP_MODE strategy=$ZAPRET_STRATEGY iface=$ZAPRET_INTERFACE gamefilter=$(gamefilter_mode)"
       if [[ -f "$STATE_DIR/last-good.conf" ]]; then
@@ -1123,6 +1237,7 @@ cmd_boot() {
       if systemctl is-active --quiet zapretctl.service 2>/dev/null; then ok "zapretctl.service: active"; else warn "zapretctl.service: не active"; fi
       if systemctl is-enabled --quiet "$LEGACY_SERVICE" 2>/dev/null; then warn "старый $LEGACY_SERVICE: enabled (конфликт при автозапуске)"; else ok "старый $LEGACY_SERVICE: отключён"; fi
       if systemctl is-active --quiet zapret-watchdog.timer 2>/dev/null; then ok "watchdog timer: active"; else warn "watchdog timer: не active"; fi
+      if systemctl is-active --quiet zapret-vpn-guard.timer 2>/dev/null; then ok "vpn-guard timer: active"; else warn "vpn-guard timer: не active"; fi
       ;;
     enable)
       need_root boot enable
@@ -1149,11 +1264,14 @@ cmd_boot() {
       systemctl disable --now warp-proxy-autoconnect.service >/dev/null 2>&1 || true
       systemctl disable --now zapret-watchdog.timer >/dev/null 2>&1 || true
       systemctl stop zapret-watchdog.service >/dev/null 2>&1 || true
+      systemctl disable --now zapret-vpn-guard.timer >/dev/null 2>&1 || true
+      systemctl stop zapret-vpn-guard.service >/dev/null 2>&1 || true
       systemctl stop "$ZAPRET_SERVICE" >/dev/null 2>&1 || true
       rm -f "$BOOT_UNIT" "$ENGINE_UNIT" "$WARP_PROXY_UNIT" \
-            "$WATCHDOG_SERVICE_UNIT" "$WATCHDOG_TIMER_UNIT"
+            "$WATCHDOG_SERVICE_UNIT" "$WATCHDOG_TIMER_UNIT" \
+            "$VPN_GUARD_SERVICE_UNIT" "$VPN_GUARD_TIMER_UNIT"
       systemctl daemon-reload
-      if systemctl list-unit-files "$LEGACY_SERVICE" 2>/dev/null | grep -q "^$LEGACY_SERVICE"; then
+      if grep -q "^$LEGACY_SERVICE" <<<"$(systemctl list-unit-files "$LEGACY_SERVICE" 2>/dev/null)"; then
         systemctl enable --now "$LEGACY_SERVICE" >/dev/null 2>&1 || true
         ok "автозапуск zapretctl отключён, восстановлен старый $LEGACY_SERVICE"
       else

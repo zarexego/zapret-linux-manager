@@ -35,6 +35,8 @@ elif [[ -n "$out" ]]; then
 fi
 [[ -n "$fmt" ]] && echo "200|100000|0.050|2000"
 exit 0'
+write_mock "$mock/ip" '#!/usr/bin/env bash
+exit 0'
 write_mock "$mock/systemctl" '#!/usr/bin/env bash
 cmd=${1:-}; shift || true
 svc=${!#:-}

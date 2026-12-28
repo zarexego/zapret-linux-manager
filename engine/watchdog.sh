@@ -51,6 +51,15 @@ if [[ -f "$LOCK" ]]; then
   rm -f "$LOCK"
 fi
 
+# При активном VPN или незавершённой VPN-паузе управление берёт vpn-guard:
+# watchdog не должен перезапускать zapret поверх VPN.
+if [[ -f "$BASE_DIR/vpn-guard.sh" ]]; then
+  bash "$BASE_DIR/vpn-guard.sh" sync >/dev/null 2>&1 || true
+  if [[ -f "$STATE_DIR/vpn-pause.env" ]]; then
+    exit 0
+  fi
+fi
+
 core_ok(){
   systemctl is-active --quiet "$ENGINE_SERVICE" 2>/dev/null &&
     pgrep -x nfqws >/dev/null 2>&1 &&

@@ -109,6 +109,8 @@ esac
 EOF
 chmod +x "$mock/curl"
 
+write_mock "$mock/ip" '#!/usr/bin/env bash
+exit 0'
 cat >"$mock/getent" <<'EOF'
 #!/usr/bin/env bash
 mode=$(cat "$MOCK/curl.mode" 2>/dev/null || echo ok)
